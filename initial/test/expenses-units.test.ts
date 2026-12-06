@@ -7,7 +7,7 @@ import { adHocVendor, DEFAULT_VENDORS, distinctiveWords, resolveVendor, vendorLi
 import { receiptQueries, scoreCandidate, searchWindow } from "../src/expenses/search.js";
 import { EXTRACTION_JSON_SCHEMA, extractionContent, finalizeExtraction, looksLikeRequest, previousMonth, type ModelExtraction } from "../src/expenses/extract.js";
 import { CHOICE_JSON_SCHEMA, finalizeChoice, reviewReason } from "../src/expenses/match.js";
-import { buildMime, dateHr, draftBody, encodeHeader, periodHr, replySubject } from "../src/expenses/draft.js";
+import { buildMime, dateHr, draftBody, encodeHeader, periodHr, periodsHr, replySubject } from "../src/expenses/draft.js";
 import { checkUrl, isSignInUrl, PORTALS, riskyLabel } from "../src/expenses/portals/guard.js";
 import { emailAsHtml, monthFolder, receiptFileName, removeStale, saveReceipt } from "../src/expenses/receipts.js";
 import { RunStore, newRunId } from "../src/expenses/runs.js";
@@ -189,6 +189,9 @@ function line(o: Partial<ExpenseLine>): ExpenseLine {
 test("the Croatian reply lists what is attached and what is missing", () => {
   assert.equal(periodHr("2026-10"), "listopada 2026.");
   assert.equal(dateHr("2026-10-05"), "05.10.2026.");
+  assert.equal(periodsHr("2026-11", [{ date: "2026-10-12" }, { date: "2026-11-25" }, { date: "" }]), "listopada i studenoga 2026.");
+  assert.equal(periodsHr("2026-11", [{ date: "2026-11-02" }]), "studenoga 2026.");
+  assert.equal(periodsHr("2027-01", [{ date: "2026-12-30" }]), "prosinca 2026. i siječnja 2027.");
   const body = draftBody({
     greeting: "Pozdrav Ivana,",
     period: "2026-10",

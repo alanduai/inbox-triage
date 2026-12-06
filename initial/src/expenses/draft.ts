@@ -10,6 +10,20 @@ export function periodHr(period: string): string {
   return `${MONTHS_GENITIVE[m - 1] ?? period} ${y}.`;
 }
 
+/**
+ * The months the expenses fall in, in Croatian: "listopada 2026." for one, "listopada i studenoga
+ * 2026." for two in one year, "prosinca 2026. i siječnja 2027." across a new year.
+ */
+export function periodsHr(period: string, lines: Pick<ExpenseLine, "date">[]): string {
+  const months = [...new Set([period, ...lines.map((l) => (/^\d{4}-\d{2}-\d{2}$/.test(l.date) ? l.date.slice(0, 7) : period))])].sort();
+  if (months.length === 1) return periodHr(months[0]!);
+  const years = [...new Set(months.map((m) => m.slice(0, 4)))];
+  const name = (m: string) => MONTHS_GENITIVE[Number(m.slice(5, 7)) - 1] ?? m;
+  const join = (xs: string[]) => (xs.length === 1 ? xs[0]! : `${xs.slice(0, -1).join(", ")} i ${xs.at(-1)}`);
+  if (years.length === 1) return `${join(months.map(name))} ${years[0]}.`;
+  return join(months.map((m) => `${name(m)} ${m.slice(0, 4)}.`));
+}
+
 /** "2026-10-03" → "03.10.2026." */
 export function dateHr(date: string): string {
   const m = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -31,12 +45,12 @@ function lineHr(l: Pick<ExpenseLine, "vendor" | "amount" | "currency" | "date">)
 export function draftBody(opts: { greeting: string; period: string; attached: ExpenseLine[]; missing: ExpenseLine[]; signOff: string; extras?: string[] }): string {
   const out = [opts.greeting.trim(), ""];
   if (opts.attached.length) {
-    out.push(`u prilogu šaljem račune za troškove iz ${periodHr(opts.period)}:`, "");
+    out.push(`u prilogu šaljem račune za troškove iz ${periodsHr(opts.period, [...opts.attached, ...opts.missing])}:`, "");
     opts.attached.forEach((l, i) => out.push(`${i + 1}. ${lineHr(l)}`));
   }
   if (opts.missing.length) {
     if (opts.attached.length) out.push("");
-    out.push(opts.attached.length ? "Za sljedeće troškove račun još nije pronađen:" : `za troškove iz ${periodHr(opts.period)} račun još nije pronađen:`, "");
+    out.push(opts.attached.length ? "Za sljedeće troškove račun još nije pronađen:" : `za troškove iz ${periodsHr(opts.period, opts.missing)} račun još nije pronađen:`, "");
     for (const l of opts.missing) out.push(`- ${lineHr(l)}`);
   }
   if (opts.extras?.length) {
