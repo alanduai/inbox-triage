@@ -36,6 +36,7 @@ const HELP = `inbox-triage <command>
   expenses add <n> <files>  attach your own receipt files to expense number n of the latest run
   expenses add-files <files> | --latest <count> <folder>
                             let the agent read your files and match each to a missing expense by its total
+  expenses include <n>      put a receipt you checked (e.g. "possible receipt, needs your review") into the draft
   expenses attach-extra <files>
                             attach files for context to the draft, without an expense (listed separately)
   expenses photos <date>    list the photos Apple Photos has around a date (YYYY-MM-DD), to test access
@@ -218,6 +219,25 @@ async function expensesCommand(args: string[]): Promise<number> {
       for (const a of r.added) console.log(`  ${a.n}. ${a.vendor}: ${a.files.join(", ")}`);
       for (const s of r.skipped) console.log(`! left out ${s.file}: ${s.why}`);
       console.log(r.run.draft ? `The draft to Ivana now has ${r.run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "include": {
+      const n = Number(arg);
+      if (!Number.isInteger(n)) {
+        console.log("Usage: npm run expenses -- include <number>   (numbers from: npm run expenses -- lines)");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      svc.setInclude(last.id, n, true);
+      const run = await svc.redraft(last.id);
+      const line = run.lines.find((l) => l.n === n)!;
+      console.log(`${line.n}. ${line.vendor}: in the draft (${line.files.map((f) => f.filename).join(", ")}).`);
+      console.log(run.draft ? `The draft to Ivana now has ${run.draft.attached.length} attachments.` : "No draft saved.");
       return 0;
     }
     case "attach-extra": {
