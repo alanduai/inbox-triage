@@ -446,7 +446,7 @@ test("a receipt you forwarded to yourself later is found by the receipt's own da
   assert.ok(fs.readFileSync(amazon.files[0]!.path).equals(PDF("forwarded amazon")));
   assert.ok(h.mailbox.queries.some((q) => /\{from:me@example\.com\} \{subject:fwd subject:fw subject:wg subject:tr\} \{Amazon\}/.test(q)));
   const choose = h.claude.calls.filter((c) => c.kind === "choose").at(-1)!;
-  assert.match(String(choose.params.system), /forwarded receipt's own date and amount/);
+  assert.match(String(choose.params.system), /judge each by the date and amount printed in the receipt, not the date the email arrived/);
 });
 
 test("your files without numbers are read and each goes to the missing expense with the same total", async () => {
@@ -497,4 +497,47 @@ test("your files without numbers are read and each goes to the missing expense w
   const mime = parseMime(mailbox.drafts.get(r.run.draft!.id)!.raw);
   assert.equal(mime.files.length, 3);
   assert.match(mime.text, /- AMAZON\.DE – 195,42 EUR, 26\.11\.2026\./);
+});
+
+test("an Uber receipt in Trash, or re-sent weeks later, is found by the trip date and total printed in it", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  h.mailbox.addMail({ from: IVANA, subject: "Računi", text: "Fali Uber 41,07 EUR od 26.11.", at: NOW - 60_000 });
+  const uberList = { ...EXTRACTED, period: "2026-11", expenses: [{ vendor: "Uber", description: "", date: "2026-11-26", amount: "41.07", currency: "EUR", source_text: "26.11. UBER 41,07 EUR" }] };
+  // Like Claude, judges by the trip shown in the email, whatever its subject.
+  const pickTrip = (params: Anthropic.Beta.MessageCreateParamsNonStreaming) => {
+    const id = userText(params).match(/<email id="([^"]+)"[^\n]*\n[^<]*€41\.07/)?.[1] ?? "";
+    return { candidate_id: id, attachments: [], receipt_amount: "41.07", receipt_currency: "EUR", receipt_date: "2026-11-25", invoice_number: "", confidence: "high", reason: "Trip on 25 Nov for €41.07." };
+  };
+  const claude = fakeClaude({ extract: () => uberList, choose: pickTrip });
+  // The original was deleted (Trash); the copy you asked Uber to re-send arrived on 6 December.
+  const trashed = h.mailbox.addMail({ from: "Uber Receipts <noreply@uber.com>", subject: "[Personal] Your Wednesday evening trip with Uber", text: "Nov 25, 2026 10:56 PM Total €41.07 receipt", at: Date.UTC(2026, 10, 25, 22, 35), labels: ["TRASH"] });
+  const resent = h.mailbox.addMail({ from: "Uber Receipts <noreply@uber.com>", subject: "[Personal] Your Wednesday evening trip with Uber", text: "Nov 25, 2026 10:56 PM Total €41.07 receipt", at: Date.UTC(2026, 11, 6, 22, 38) });
+  const agent = new ExpenseAgent({ cfg: h.cfg, mailbox: h.mailbox, brain: claudeBrain(claude.client, h.cfg, "Bea"), portals: null, renderer: h.renderer, runs: h.runs, notify: async () => [], stagingRoot: path.join(h.cfg.dataDirAbs, "st"), now: () => new Date(Date.UTC(2026, 11, 7, 9)) });
+  const run = await agent.run("cli");
+  const uber = run.lines[0]!;
+  assert.equal(uber.status, "found_gmail");
+  assert.ok(uber.source?.kind === "gmail" && [trashed.id, resent.id].includes(uber.source.messageId));
+  const offered = userText(claude.calls.find((c) => c.kind === "choose")!.params);
+  assert.ok(offered.includes(trashed.id) && offered.includes(resent.id), "both the trashed original and the late copy are offered");
+  assert.ok(h.mailbox.queries.every((q) => !q.includes("{Uber") || q.includes("-in:spam")), "spam is never searched");
+});
+
+test("files you attach for context go into the draft and its text, and a later run keeps them", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  addMonth(h);
+  const first = await h.agent().run("dashboard");
+  const dir = tempDir("extra-");
+  fs.writeFileSync(path.join(dir, "Amazon-Gutschrift.pdf"), PDF("credit note"));
+  const withExtra = await h.agent().addExtras(h.runs.get(first.id)!, [path.join(dir, "Amazon-Gutschrift.pdf")]);
+  assert.deepEqual(withExtra.extras!.map((e) => e.filename), ["00 Dodatno - Amazon-Gutschrift.pdf"]);
+  assert.ok(fs.existsSync(path.join(h.cfg.expenses!.receiptsDir, "2026", "10 October", "00 Dodatno - Amazon-Gutschrift.pdf")));
+  const mime = parseMime(h.mailbox.drafts.get(withExtra.draft!.id)!.raw);
+  assert.ok(mime.files.some((f) => f.filename === "00 Dodatno - Amazon-Gutschrift.pdf"));
+  assert.match(mime.text, /U prilogu su i dodatni dokumenti:\r\n\r\n- 00 Dodatno - Amazon-Gutschrift\.pdf\r\n\r\nLijep pozdrav/);
+  await assert.rejects(() => h.agent().addExtras(h.runs.get(first.id)!, [path.join(dir, "missing.pdf")]), /not a PDF or a picture, or does not exist/);
+
+  const again = await h.agent().run("dashboard");
+  assert.deepEqual(again.extras!.map((e) => e.filename), ["00 Dodatno - Amazon-Gutschrift.pdf"]);
+  assert.ok(fs.existsSync(again.extras![0]!.path), "not removed as stale");
+  assert.ok(parseMime(h.mailbox.drafts.get(again.draft!.id)!.raw).files.some((f) => f.filename.startsWith("00 Dodatno")));
 });

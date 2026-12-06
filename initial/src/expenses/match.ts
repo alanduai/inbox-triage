@@ -51,7 +51,7 @@ How to decide:
 - The date should be within a few days of the charge.
 - An order confirmation is a receipt only if no invoice email for the same order is among the candidates.
 - When the email has the invoice or receipt as an attachment, list the attachment file names. Prefer the invoice ("Invoice", "Rechnung", "Račun") and include the receipt PDF too when both are attached.
-- An email the owner forwarded (subject "Fwd:", "Fw:", "WG:") counts as the receipt it forwards: judge it by the forwarded receipt's own date and amount, not the date it was forwarded.
+- An email the owner forwarded (subject "Fwd:", "Fw:", "WG:") counts as the receipt it forwards, and a receipt can arrive or be re-sent weeks after the charge: judge each by the date and amount printed in the receipt, not the date the email arrived. Two copies of the same receipt are equally right; pick either.
 - If none fits, leave candidate_id empty and say why in reason.`;
 }
 

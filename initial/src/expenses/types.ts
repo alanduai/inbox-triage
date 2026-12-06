@@ -4,7 +4,8 @@ import type { PortalId } from "./config.js";
 
 /** The Gmail calls the agent needs: the read-only ones of phase 1, plus drafts. */
 export interface MailboxApi {
-  listIds(query: string, maxPages?: number): Promise<{ ids: string[]; truncated: boolean }>;
+  // includeSpamTrash also searches Trash (and spam, which receipt searches exclude with -in:spam).
+  listIds(query: string, maxPages?: number, includeSpamTrash?: boolean): Promise<{ ids: string[]; truncated: boolean }>;
   message(id: string): Promise<ParsedMessage>;
   threadMeta(id: string): Promise<ThreadMeta[]>;
   attachment(messageId: string, ref: AttachmentRef): Promise<Buffer>;
@@ -159,6 +160,8 @@ export interface ExpenseRun {
   } | null;
   // You changed which receipts go in after the draft was saved; "Update draft" rewrites it.
   draftOutdated: boolean;
+  // Files you attached for context (not receipts of an expense on her list), sent with the draft.
+  extras?: SavedFile[];
   // Photos already shown to Claude in this run, so a wider search never sends them again.
   photosChecked?: string[];
   steps: RunStep[];

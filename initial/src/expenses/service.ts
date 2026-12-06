@@ -235,6 +235,17 @@ export class ExpenseService {
     }
   }
 
+  /** Files for context, attached to the draft without an expense. */
+  async addExtras(runId: string, files: string[]): Promise<ExpenseRun> {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().addExtras(run, files);
+    } finally {
+      releaseLock(this.cfg);
+    }
+  }
+
   /** Your files without numbers: each goes to the missing expense with the same total. */
   async addFilesAuto(runId: string, files: string[]) {
     const run = this.idle(runId);

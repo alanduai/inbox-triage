@@ -28,7 +28,7 @@ function lineHr(l: Pick<ExpenseLine, "vendor" | "amount" | "currency" | "date">)
  * The reply to Ivana, in Croatian. It lists what is attached and what is still missing, and avoids
  * gendered past-tense verbs and promises. You review it in Gmail before sending.
  */
-export function draftBody(opts: { greeting: string; period: string; attached: ExpenseLine[]; missing: ExpenseLine[]; signOff: string }): string {
+export function draftBody(opts: { greeting: string; period: string; attached: ExpenseLine[]; missing: ExpenseLine[]; signOff: string; extras?: string[] }): string {
   const out = [opts.greeting.trim(), ""];
   if (opts.attached.length) {
     out.push(`u prilogu šaljem račune za troškove iz ${periodHr(opts.period)}:`, "");
@@ -38,6 +38,10 @@ export function draftBody(opts: { greeting: string; period: string; attached: Ex
     if (opts.attached.length) out.push("");
     out.push(opts.attached.length ? "Za sljedeće troškove račun još nije pronađen:" : `za troškove iz ${periodHr(opts.period)} račun još nije pronađen:`, "");
     for (const l of opts.missing) out.push(`- ${lineHr(l)}`);
+  }
+  if (opts.extras?.length) {
+    out.push("", "U prilogu su i dodatni dokumenti:", "");
+    for (const e of opts.extras) out.push(`- ${e}`);
   }
   out.push("", opts.signOff.trim());
   return out.join("\n");

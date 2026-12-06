@@ -98,9 +98,9 @@ export class FakeMailbox implements MailboxApi {
     this.extraMeta.set(threadId, list);
   }
 
-  async listIds(query: string): Promise<{ ids: string[]; truncated: boolean }> {
+  async listIds(query: string, _maxPages?: number, includeSpamTrash = false): Promise<{ ids: string[]; truncated: boolean }> {
     this.queries.push(query);
-    const ids = [...this.messages.values()].filter((m) => matches(m, query)).sort((a, b) => b.internalDate.getTime() - a.internalDate.getTime()).map((m) => m.id);
+    const ids = [...this.messages.values()].filter((m) => (includeSpamTrash || !m.labelIds.includes("TRASH")) && matches(m, query)).sort((a, b) => b.internalDate.getTime() - a.internalDate.getTime()).map((m) => m.id);
     return { ids, truncated: false };
   }
 

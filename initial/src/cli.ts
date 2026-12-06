@@ -36,6 +36,8 @@ const HELP = `inbox-triage <command>
   expenses add <n> <files>  attach your own receipt files to expense number n of the latest run
   expenses add-files <files> | --latest <count> <folder>
                             let the agent read your files and match each to a missing expense by its total
+  expenses attach-extra <files>
+                            attach files for context to the draft, without an expense (listed separately)
   expenses photos <date>    list the photos Apple Photos has around a date (YYYY-MM-DD), to test access
   expenses photos-wide      allow the two-week photo search for the latest run's missing receipts
 `;
@@ -216,6 +218,23 @@ async function expensesCommand(args: string[]): Promise<number> {
       for (const a of r.added) console.log(`  ${a.n}. ${a.vendor}: ${a.files.join(", ")}`);
       for (const s of r.skipped) console.log(`! left out ${s.file}: ${s.why}`);
       console.log(r.run.draft ? `The draft to Ivana now has ${r.run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "attach-extra": {
+      const files = args.slice(1);
+      if (!files.length) {
+        console.log("Usage: npm run expenses -- attach-extra <file> [more files]");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      const run = await svc.addExtras(last.id, files.map((f) => path.resolve(f)));
+      console.log(`Attached for context: ${(run.extras ?? []).map((e) => e.filename).join(", ")}`);
+      console.log(run.draft ? `The draft to Ivana now has ${run.draft.attached.length} attachments.` : "No draft saved.");
       return 0;
     }
     case "photos-wide": {

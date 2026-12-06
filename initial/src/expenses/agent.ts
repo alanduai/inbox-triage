@@ -4,6 +4,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { LoadedConfig } from "../config.js";
 import { gmailLink } from "../gmail/links.js";
 import type { ParsedMessage } from "../gmail/parse.js";
+import { safeFileName as safeName } from "../util/files.js";
 import { log } from "../util/time.js";
 import type { ExpensesConfig } from "./config.js";
 import { buildMime, draftBody, mimeTypeFor, replySubject } from "./draft.js";
@@ -203,6 +204,8 @@ export class ExpenseAgent {
       const mine = previous?.lines.find((p) => p.source?.kind === "manual" && lineKey(p) === lineKey(line));
       if (mine && mine.files.every((f) => fs.existsSync(f.path))) Object.assign(line, { status: mine.status, include: mine.include, source: mine.source, files: mine.files, note: mine.note });
     }
+    const extras = (previous?.extras ?? []).filter((f) => fs.existsSync(f.path));
+    if (extras.length) run.extras = extras;
     const used = new Set<string>();
     const cache = new Map<string, ParsedMessage>();
     for (const line of run.lines) {
@@ -242,7 +245,7 @@ export class ExpenseAgent {
     }
 
     if (previous) {
-      const removed = removeStale(previous.lines.flatMap((l) => l.files), run.lines.flatMap((l) => l.files));
+      const removed = removeStale([...previous.lines.flatMap((l) => l.files), ...(previous.extras ?? [])], [...run.lines.flatMap((l) => l.files), ...(run.extras ?? [])]);
       if (removed.length) step(`Removed ${removed.length} file${removed.length === 1 ? "" : "s"} an earlier run saved that no longer match.`);
     }
     run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
@@ -343,7 +346,7 @@ export class ExpenseAgent {
     const window = searchWindow(line, run.period, this.x.searchWindowDays, this.d.cfg.tz);
     const ids: string[] = [];
     for (const q of receiptQueries(vendor, window, this.x.accountant.emails, this.d.cfg.owner.emails)) {
-      const r = await this.d.mailbox.listIds(q, 1);
+      const r = await this.d.mailbox.listIds(q, 1, true);
       for (const id of r.ids.slice(0, MAX_IDS_PER_QUERY)) if (!ids.includes(id)) ids.push(id);
     }
     const candidates: Candidate[] = [];
@@ -509,6 +512,25 @@ export class ExpenseAgent {
     return { run, added, skipped };
   }
 
+  /**
+   * Files you send along for context, not tied to an expense on her list (an order's second invoice,
+   * a credit note): saved in the month folder of her email, attached and listed in the draft, and
+   * kept by later runs for the same email.
+   */
+  async addExtras(run: ExpenseRun, files: string[]): Promise<ExpenseRun> {
+    if (!run.request) throw new Error("This run found no email to answer");
+    if (!files.length) throw new Error("Name at least one file to attach");
+    const folder = monthFolder(this.x.receiptsDir, run.period, this.x.monthFolder);
+    const saved = files.map((file) => {
+      const f = readableFile(file);
+      if (!f) throw new Error(`${path.basename(file)} is not a PDF or a picture, or does not exist`);
+      return saveReceipt(folder, safeName(`00 Dodatno - ${path.basename(file)}`), f.data);
+    });
+    run.extras = [...(run.extras ?? []).filter((e) => !saved.some((s) => s.path === e.path)), ...saved];
+    run.steps.push({ at: this.now().toISOString(), level: "info", text: `Attached for context: ${saved.map((s) => s.filename).join(", ")}.` });
+    return this.redraft(run);
+  }
+
   private attachFiles(run: ExpenseRun, line: ExpenseLine, files: string[]): void {
     const saved = files.map((file, i) => {
       if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`No such file: ${file}`);
@@ -590,6 +612,21 @@ export class ExpenseAgent {
       }
       if (any) attachedLines.push(line);
     }
+    const extrasAttached: string[] = [];
+    for (const f of run.extras ?? []) {
+      if (!fs.existsSync(f.path)) {
+        leftOut.push(f.filename);
+        continue;
+      }
+      const content = fs.readFileSync(f.path);
+      if (bytes + content.length > maxBytes) {
+        leftOut.push(f.filename);
+        continue;
+      }
+      bytes += content.length;
+      attachments.push({ filename: f.filename, mimeType: mimeTypeFor(f.filename), content });
+      extrasAttached.push(f.filename);
+    }
     const existing = run.draft?.id || previous?.draft?.id || "";
     const draftThere = existing ? await this.d.mailbox.draftExists(existing) : false;
     if (!attachments.length && !draftThere) {
@@ -605,6 +642,7 @@ export class ExpenseAgent {
       attached: attachedLines,
       missing: run.lines.filter((l) => !attachedLines.includes(l)),
       signOff: this.d.cfg.signOffs.hr,
+      extras: extrasAttached,
     });
     const raw = buildMime({
       from: { name: this.d.cfg.owner.name, email: this.account },

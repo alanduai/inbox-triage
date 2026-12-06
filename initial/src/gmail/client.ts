@@ -24,11 +24,11 @@ export class GmailReader {
   }
 
   /** Message ids matching a Gmail search, newest first, up to maxPages × 100; truncated when more remained. */
-  async listIds(query: string, maxPages = 20): Promise<{ ids: string[]; truncated: boolean }> {
+  async listIds(query: string, maxPages = 20, includeSpamTrash = false): Promise<{ ids: string[]; truncated: boolean }> {
     const ids: string[] = [];
     let pageToken: string | undefined;
     for (let page = 0; page < maxPages; page++) {
-      const res = await this.api.users.messages.list({ userId: "me", q: query, maxResults: 100, pageToken });
+      const res = await this.api.users.messages.list({ userId: "me", q: query, maxResults: 100, pageToken, includeSpamTrash });
       for (const m of res.data.messages ?? []) if (m.id) ids.push(m.id);
       pageToken = res.data.nextPageToken ?? undefined;
       if (!pageToken) return { ids, truncated: false };
