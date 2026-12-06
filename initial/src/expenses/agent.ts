@@ -227,7 +227,7 @@ export class ExpenseAgent {
           });
         }
       }
-      if (line.status === "not_found" && this.d.photos && this.x.photos.enabled) {
+      if (line.status === "not_found" && this.d.photos && this.x.photos.enabled && this.photoVendor(line)) {
         if (!line.date) line.note = `${line.note} No charge date, so your photos were not searched.`.trim();
         else await this.findInPhotos(run, line, "narrow").catch((err) => (line.note = `${line.note} Photos: ${msg(err)}`.trim()));
       }
@@ -267,6 +267,14 @@ export class ExpenseAgent {
     } catch {
       return "";
     }
+  }
+
+  /**
+   * Whether a receipt can be a photo: not for the known online services (subscriptions, Amazon),
+   * whose receipts are emails or downloads, so your photos are never shown to Claude for those.
+   */
+  private photoVendor(line: ExpenseLine): boolean {
+    return !this.vendors.some((v) => v.id === line.vendorId);
   }
 
   /** The month folder of a receipt: the month of its charge, or the month her email asks about. */
@@ -529,7 +537,7 @@ export class ExpenseAgent {
       run.steps.push({ at: this.now().toISOString(), level, text });
       this.save(run);
     };
-    const lines = run.lines.filter((l) => l.photoSearch === "narrow" && l.status === "not_found" && l.date);
+    const lines = run.lines.filter((l) => l.photoSearch === "narrow" && l.status === "not_found" && l.date && this.photoVendor(l));
     if (!lines.length) throw new Error("No receipt in this run is waiting for a wider photo search");
     step(`You allowed a photo search up to ${this.x.photos.wideDaysAfter} days after the charge for ${lines.length} receipt${lines.length === 1 ? "" : "s"}.`);
     try {

@@ -53,6 +53,8 @@ const LIST = {
   expenses: [
     { vendor: "Tosca Geneva", description: "Restaurant", date: "2026-11-12", amount: "1000.00", currency: "CHF", source_text: "12.11. TOSCA GENEVA 1.000,00 CHF" },
     { vendor: "Molino La Praille", description: "Restaurant", date: "2026-11-14", amount: "86.50", currency: "CHF", source_text: "14.11. MOLINO LA PRAILLE 86,50 CHF" },
+    // A subscription: its receipt is never a photo, so your photos are not searched for it.
+    { vendor: "OPENAI *CHATGPT", description: "", date: "2026-11-20", amount: "100.00", currency: "USD", source_text: "20.11. OPENAI 100 USD" },
   ],
   other_requests: "",
 };
@@ -115,6 +117,10 @@ test("a receipt that exists only as a photo is found around the charge date, fil
   assert.match(molino.note, /Not in your photos from 13 Nov to 16 Nov\. A wider search needs your OK\./);
   assert.ok(run.steps.some((s) => /To also search photos up to 14 days after, allow it on the dashboard or run: npm run expenses -- photos-wide/.test(s.text)));
   assert.ok(!photos.exported.includes("P4"), "nothing beyond the first window is looked at without your OK");
+  const openai = run.lines.find((l) => l.vendorId === "openai")!;
+  assert.equal(openai.status, "not_found");
+  assert.equal(openai.photoSearch, undefined);
+  assert.equal(photos.lists.length, 2, "photos searched for the two restaurants only");
 
   const draft = parseMime(h.mailbox.drafts.get(run.draft!.id)!.raw);
   assert.deepEqual(draft.files.map((f) => [f.filename, f.type]), [["01 2026-11-12 Tosca Geneva 1000.00 CHF.jpg", "image/jpeg"]]);
@@ -128,7 +134,7 @@ test("a receipt that exists only as a photo is found around the charge date, fil
   assert.deepEqual(photos.exported.slice(sentBefore), ["P4"], "photos already read in the first search are not sent again");
   assert.equal(h.mailbox.updates, 1, "the same draft is rewritten");
   assert.equal(parseMime(h.mailbox.drafts.get(wide.draft!.id)!.raw).files.length, 2);
-  assert.equal(wide.status, "completed");
+  assert.equal(wide.status, "completed_with_gaps", "the OpenAI charge is still missing");
   await assert.rejects(() => h.agent().widePhotoSearch(h.runs.get(run.id)!), /No receipt in this run is waiting/);
 });
 
