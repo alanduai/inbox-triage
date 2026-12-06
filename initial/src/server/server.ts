@@ -32,7 +32,7 @@ export interface ServerDeps {
 function runSummary(r: ExpenseRun) {
   const attached = new Set(r.draft?.attached ?? []);
   const inDraft = r.lines.filter((l) => l.files.some((f) => attached.has(f.filename))).length;
-  const review = r.lines.filter((l) => !l.files.some((f) => attached.has(f.filename)) && (l.status === "needs_review" || ((l.status === "found_gmail" || l.status === "found_portal") && !l.include))).length;
+  const review = r.lines.filter((l) => !l.files.some((f) => attached.has(f.filename)) && (l.status === "needs_review" || (l.status.startsWith("found_") && !l.include))).length;
   return {
     id: r.id,
     startedAt: r.startedAt,
@@ -350,6 +350,7 @@ async function expensesApi(req: http.IncomingMessage, res: http.ServerResponse, 
         return send(res, 200, runForPage(svc.setInclude(run.id, n, body.include)));
       }
       if (req.method === "POST" && parts[2] === "redraft" && parts.length === 3) return send(res, 200, runForPage(await svc.redraft(run.id)));
+      if (req.method === "POST" && parts[2] === "photos-wide" && parts.length === 3) return send(res, 200, runForPage(await svc.widePhotos(run.id)));
     } catch (err) {
       if (err instanceof Busy) return send(res, 409, { error: err.message });
       if (err instanceof NotFound) return send(res, 404, { error: err.message });

@@ -82,7 +82,7 @@ export interface Renderer {
   close(): Promise<void>;
 }
 
-export const LINE_STATUSES = ["pending", "found_gmail", "found_portal", "needs_review", "not_found", "login_required", "error"] as const;
+export const LINE_STATUSES = ["pending", "found_gmail", "found_portal", "found_photo", "needs_review", "not_found", "login_required", "error"] as const;
 export type LineStatus = (typeof LINE_STATUSES)[number];
 
 export interface SavedFile {
@@ -103,10 +103,13 @@ export interface ExpenseLine extends Expense {
   source:
     | { kind: "gmail"; messageId: string; subject: string; from: string; date: string; link: string }
     | { kind: "portal"; portal: PortalId; url: string }
+    | { kind: "photo"; id?: string; filename: string; date: string }
     | null;
   receipt: { amount: number | null; currency: string; date: string; invoiceNumber: string } | null;
   files: SavedFile[];
   note: string;
+  // Photos: "narrow" when the first search found nothing and a wider one can be allowed; "wide" once it ran.
+  photoSearch?: "narrow" | "wide";
 }
 
 export const RUN_STATUSES = ["running", "completed", "completed_with_gaps", "no_request", "failed"] as const;
@@ -155,6 +158,8 @@ export interface ExpenseRun {
   } | null;
   // You changed which receipts go in after the draft was saved; "Update draft" rewrites it.
   draftOutdated: boolean;
+  // Photos already shown to Claude in this run, so a wider search never sends them again.
+  photosChecked?: string[];
   steps: RunStep[];
   error: string;
   summary: string;

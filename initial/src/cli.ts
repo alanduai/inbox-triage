@@ -32,6 +32,8 @@ const HELP = `inbox-triage <command>
   expenses login <portal>   sign in to amazon, claude or openai in the agent's own browser profile
   expenses run              run the monthly reconciliation once (also on the dashboard, /expenses)
   expenses status           show the setup checks and the latest run
+  expenses photos <date>    list the photos Apple Photos has around a date (YYYY-MM-DD), to test access
+  expenses photos-wide      allow the two-week photo search for the latest run's missing receipts
 `;
 
 function openStore(cfg: LoadedConfig): Store {
@@ -138,6 +140,30 @@ async function expensesCommand(args: string[]): Promise<number> {
       const run = await started.done;
       for (const s of run.steps) console.log(`${s.level === "info" ? " " : s.level === "warn" ? "!" : "✗"} ${s.text}`);
       return run.status === "failed" ? 1 : 0;
+    }
+    case "photos": {
+      if (!arg || !/^\d{4}-\d{2}-\d{2}$/.test(arg)) {
+        console.log("Which day? npm run expenses -- photos 2026-11-26");
+        return 1;
+      }
+      const { ApplePhotos, photoWindow } = await import("./expenses/photos.js");
+      const w = photoWindow(arg, x.photos.daysBefore, x.photos.daysAfter, cfg.tz);
+      const refs = await new ApplePhotos().list(w.from, w.to);
+      console.log(`${refs.length} photos from ${w.from.toISOString().slice(0, 10)} to ${w.to.toISOString().slice(0, 10)} (nothing is sent anywhere by this check):`);
+      for (const r of refs.slice(0, 50)) console.log(`  ${r.date.toISOString().slice(0, 16).replace("T", " ")}  ${r.filename}`);
+      if (refs.length > 50) console.log(`  … and ${refs.length - 50} more`);
+      return 0;
+    }
+    case "photos-wide": {
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      const run = await svc.widePhotos(last.id);
+      for (const s of run.steps.slice(-run.lines.length - 3)) console.log(`${s.level === "info" ? " " : s.level === "warn" ? "!" : "✗"} ${s.text}`);
+      return 0;
     }
     case "status": {
       for (const c of setupChecks(cfg)) console.log(`${c.level === "ok" ? "✓" : c.level === "warn" ? "!" : "✗"} ${c.name}: ${c.detail}`);

@@ -9,6 +9,7 @@ import { claudeBrain, ExpenseAgent, expensesConfig, type AgentDeps } from "./age
 import { ExpenseMailbox } from "./gmail.js";
 import { systemNotifier } from "./notify.js";
 import { anthropicCreate, BrowserPortalFetcher, PlaywrightBrowser } from "./portals/browser.js";
+import { ApplePhotos } from "./photos.js";
 import { PdfRenderer } from "./render.js";
 import { monthFolder } from "./receipts.js";
 import { RunStore } from "./runs.js";
@@ -96,6 +97,7 @@ export function realAgent(cfg: LoadedConfig): ExpenseAgent {
     brain: claudeBrain(client, cfg, x.company),
     portals,
     renderer,
+    photos: x.photos.enabled ? new ApplePhotos() : null,
     runs: new RunStore(runsDir(cfg)),
     notify: systemNotifier(x.notify, (m) => log(m)),
     stagingRoot: dataPath(cfg, path.join("expenses", "staging")),
@@ -157,6 +159,11 @@ export function setupChecks(cfg: LoadedConfig): SetupCheck[] {
           : { name: "Amazon.de, Claude, OpenAI", level: "warn", detail: "Not signed in yet. On this Mac run: npm run expenses -- login amazon (then claude, openai)" },
     );
   }
+  checks.push(
+    x.photos.enabled
+      ? { name: "Photos", level: process.platform === "darwin" ? "ok" : "warn", detail: `Receipts missing elsewhere are looked for in Apple Photos, from ${x.photos.daysBefore} day before to ${x.photos.daysAfter} days after the charge; up to ${x.photos.wideDaysAfter} days only with your OK. Test it: npm run expenses -- photos <YYYY-MM-DD>` }
+      : { name: "Photos", level: "ok", detail: "Off. Set expenses.photos.enabled to true to look for receipt photos in Apple Photos." },
+  );
   checks.push({
     name: "Notification",
     level: "ok",
@@ -215,6 +222,17 @@ export class ExpenseService {
   setInclude(runId: string, n: number, include: boolean): ExpenseRun {
     const run = this.idle(runId);
     return this.factoryOrThrow().setInclude(run, n, include);
+  }
+
+  /** The wider photo search, which you allow from the dashboard or the command line. */
+  async widePhotos(runId: string): Promise<ExpenseRun> {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().widePhotoSearch(run);
+    } finally {
+      releaseLock(this.cfg);
+    }
   }
 
   async redraft(runId: string): Promise<ExpenseRun> {

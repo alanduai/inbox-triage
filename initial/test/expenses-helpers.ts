@@ -172,16 +172,16 @@ function matches(m: ParsedMessage, q: string): boolean {
 type Responder = (params: Anthropic.Beta.MessageCreateParamsNonStreaming) => Record<string, unknown> | Error;
 
 /** A Claude client that answers by request kind: the extraction or the receipt match. */
-export function fakeClaude(handlers: { extract?: Responder; choose?: Responder }) {
+export function fakeClaude(handlers: { extract?: Responder; choose?: Responder; photos?: Responder }) {
   const calls: { kind: string; params: Anthropic.Beta.MessageCreateParamsNonStreaming }[] = [];
   const client = {
     beta: {
       messages: {
         create: async (params: Anthropic.Beta.MessageCreateParamsNonStreaming) => {
           const system = String(params.system ?? "");
-          const kind = system.includes("decide whether a message is such a request") ? "extract" : system.includes("match company expenses") ? "choose" : "other";
+          const kind = system.includes("decide whether a message is such a request") ? "extract" : system.includes("match company expenses") ? "choose" : system.includes("find receipts for company bookkeeping") ? "photos" : "other";
           calls.push({ kind, params });
-          const h = kind === "extract" ? handlers.extract : kind === "choose" ? handlers.choose : undefined;
+          const h = kind === "extract" ? handlers.extract : kind === "choose" ? handlers.choose : kind === "photos" ? handlers.photos : undefined;
           if (!h) throw new Error(`no fake answer for ${kind}`);
           const answer = h(params);
           if (answer instanceof Error) {
