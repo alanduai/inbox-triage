@@ -399,3 +399,37 @@ test("a request covering two months files each receipt in the month of its charg
   assert.ok(!again.steps.some((s) => /Removed/.test(s.text)));
   assert.equal(fs.readdirSync(path.join(root, "2026", "10 October")).length, 1);
 });
+
+test("files you add yourself go into the month folder and the draft, and a later run keeps them", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  addMonth(h);
+  const first = await h.agent().run("dashboard");
+  const amazon = first.lines.find((l) => l.vendorId === "amazon")!;
+  assert.equal(amazon.status, "not_found");
+  const downloads = path.join(path.dirname(h.cfg.expenses!.receiptsDir), "Downloads");
+  fs.mkdirSync(downloads, { recursive: true });
+  fs.writeFileSync(path.join(downloads, "Invoice-AMZ-1.pdf"), PDF("amazon invoice"));
+  fs.writeFileSync(path.join(downloads, "Receipt-AMZ-1.pdf"), PDF("amazon receipt"));
+  fs.writeFileSync(path.join(downloads, "notes.txt"), "not a receipt");
+
+  const agent = h.agent();
+  await assert.rejects(() => agent.addFiles(h.runs.get(first.id)!, amazon.n, [path.join(downloads, "notes.txt")]), /not a PDF or a picture/);
+  await assert.rejects(() => agent.addFiles(h.runs.get(first.id)!, 99, [path.join(downloads, "Invoice-AMZ-1.pdf")]), /No line 99/);
+  const added = await agent.addFiles(h.runs.get(first.id)!, amazon.n, [path.join(downloads, "Invoice-AMZ-1.pdf"), path.join(downloads, "Receipt-AMZ-1.pdf")]);
+  const line = added.lines.find((l) => l.n === amazon.n)!;
+  assert.equal(line.status, "found_manual");
+  assert.deepEqual(line.files.map((f) => f.filename), ["06 2026-10-23 Amazon 45.99 EUR.pdf", "06 2026-10-23 Amazon 45.99 EUR - Receipt-AMZ-1.pdf"]);
+  assert.ok(fs.existsSync(path.join(h.folder, "06 2026-10-23 Amazon 45.99 EUR.pdf")));
+  const mime = parseMime(h.mailbox.drafts.get(added.draft!.id)!.raw);
+  assert.ok(mime.files.some((f) => f.filename === "06 2026-10-23 Amazon 45.99 EUR - Receipt-AMZ-1.pdf"));
+  assert.doesNotMatch(mime.text, /račun još nije pronađen:[^]*AMZN/);
+
+  // A later run for the same email keeps your files and does not search for that expense again.
+  const portalsBefore = h.portals.tasks.length;
+  const again = await h.agent().run("dashboard");
+  const kept = again.lines.find((l) => l.vendorId === "amazon")!;
+  assert.equal(kept.status, "found_manual");
+  assert.ok(fs.existsSync(path.join(h.folder, "06 2026-10-23 Amazon 45.99 EUR - Receipt-AMZ-1.pdf")), "not removed as stale");
+  assert.ok(!h.portals.tasks.slice(portalsBefore).some((t) => t.portal === "amazon"));
+  assert.ok(parseMime(h.mailbox.drafts.get(again.draft!.id)!.raw).files.some((f) => f.filename.startsWith("06 ")));
+});

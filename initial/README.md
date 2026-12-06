@@ -167,6 +167,8 @@ On the dashboard you can untick or tick each receipt and press **Update draft**:
 
 Vendors that recur (Granola, Wispr Flow, Notion, Claude, OpenAI, Amazon) are built in with their sending domains. Add others, or change these, under `expenses.vendors`. An expense from a vendor not in the list is still searched for by name in Gmail.
 
+To attach a receipt you got yourself (a download, a scan), see the numbers with `npm run expenses -- lines`, then `npm run expenses -- add <number> ~/Downloads/invoice.pdf [more files]`. The files go to the month folder and into the draft, and later runs for the same email keep them.
+
 You can also run it from a terminal: `npm run expenses -- run`. Only one run happens at a time, across the service and the terminal.
 
 ### Privacy

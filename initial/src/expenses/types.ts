@@ -82,7 +82,7 @@ export interface Renderer {
   close(): Promise<void>;
 }
 
-export const LINE_STATUSES = ["pending", "found_gmail", "found_portal", "found_photo", "needs_review", "not_found", "login_required", "error"] as const;
+export const LINE_STATUSES = ["pending", "found_gmail", "found_portal", "found_photo", "found_manual", "needs_review", "not_found", "login_required", "error"] as const;
 export type LineStatus = (typeof LINE_STATUSES)[number];
 
 export interface SavedFile {
@@ -104,6 +104,7 @@ export interface ExpenseLine extends Expense {
     | { kind: "gmail"; messageId: string; subject: string; from: string; date: string; link: string }
     | { kind: "portal"; portal: PortalId; url: string }
     | { kind: "photo"; id?: string; filename: string; date: string }
+    | { kind: "manual"; files: string[] }
     | null;
   receipt: { amount: number | null; currency: string; date: string; invoiceNumber: string } | null;
   files: SavedFile[];

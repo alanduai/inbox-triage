@@ -224,6 +224,17 @@ export class ExpenseService {
     return this.factoryOrThrow().setInclude(run, n, include);
   }
 
+  /** Your own files for one expense, from the command line. */
+  async addFiles(runId: string, n: number, files: string[]): Promise<ExpenseRun> {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().addFiles(run, n, files);
+    } finally {
+      releaseLock(this.cfg);
+    }
+  }
+
   /** The wider photo search, which you allow from the dashboard or the command line. */
   async widePhotos(runId: string): Promise<ExpenseRun> {
     const run = this.idle(runId);

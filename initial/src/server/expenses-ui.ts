@@ -131,7 +131,7 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
 (function () {
   var S = { state: null, run: null, sel: null, timer: null, watching: null };
   var STATUS = {
-    pending: ["Looking…", "muted"], found_gmail: ["Found in Gmail", "ok"], found_portal: ["Downloaded", "ok"], found_photo: ["Found in Photos", "ok"], needs_review: ["Check this", "warn"],
+    pending: ["Looking…", "muted"], found_gmail: ["Found in Gmail", "ok"], found_portal: ["Downloaded", "ok"], found_photo: ["Found in Photos", "ok"], found_manual: ["Added by you", "ok"], needs_review: ["Check this", "warn"],
     not_found: ["Missing", "bad"], login_required: ["Sign in needed", "bad"], error: ["Error", "bad"]
   };
   var RUN = { running: ["Running", "warn"], completed: ["Complete", "ok"], completed_with_gaps: ["Gaps", "warn"], no_request: ["No email found", "muted"], failed: ["Failed", "bad"] };

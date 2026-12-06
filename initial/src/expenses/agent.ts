@@ -193,9 +193,19 @@ export class ExpenseAgent {
     if (unread.length) step(`Not read (check them yourself): ${unread.join(", ")}.`, "warn");
     if (extraction.otherRequests) step(`She also asks: ${extraction.otherRequests}`, "warn");
 
+    // Files you added yourself to an earlier run for the same email stay: those lines are not searched again.
+    const previous = this.d.runs.previousFor(message.id, run.id);
+    for (const line of run.lines) {
+      const mine = previous?.lines.find((p) => p.source?.kind === "manual" && lineKey(p) === lineKey(line));
+      if (mine && mine.files.every((f) => fs.existsSync(f.path))) Object.assign(line, { status: mine.status, include: mine.include, source: mine.source, files: mine.files, note: mine.note });
+    }
     const used = new Set<string>();
     const cache = new Map<string, ParsedMessage>();
     for (const line of run.lines) {
+      if (line.status === "found_manual") {
+        step(`${line.n}. ${line.vendor}: ${describe(line)}`);
+        continue;
+      }
       try {
         await this.findInGmail(run, line, used, cache);
       } catch (err) {
@@ -227,7 +237,6 @@ export class ExpenseAgent {
       );
     }
 
-    const previous = this.d.runs.previousFor(message.id, run.id);
     if (previous) {
       const removed = removeStale(previous.lines.flatMap((l) => l.files), run.lines.flatMap((l) => l.files));
       if (removed.length) step(`Removed ${removed.length} file${removed.length === 1 ? "" : "s"} an earlier run saved that no longer match.`);
@@ -456,6 +465,32 @@ export class ExpenseAgent {
   }
 
   /**
+   * Files you add yourself to an expense (a receipt from your Downloads, a scan): saved in its month
+   * folder, put into the draft, and kept by later runs for the same email.
+   */
+  async addFiles(run: ExpenseRun, n: number, files: string[]): Promise<ExpenseRun> {
+    const line = run.lines.find((l) => l.n === n);
+    if (!line) throw new Error(`No line ${n} in this run. See the numbers with: npm run expenses -- lines`);
+    if (!files.length) throw new Error("Name at least one file to add");
+    const saved = files.map((file, i) => {
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`No such file: ${file}`);
+      const data = fs.readFileSync(file);
+      const kind = isPdf(data) ? "pdf" : isImage(data);
+      if (!kind) throw new Error(`${path.basename(file)} is not a PDF or a picture`);
+      return { data, name: path.basename(file), ext: `.${kind}`, i };
+    });
+    const folder = this.folderFor(run, line);
+    line.files = saved.map((f) => saveReceipt(folder, receiptFileName(line, run.period, f.ext, f.name, f.i), f.data));
+    line.source = { kind: "manual", files: saved.map((f) => f.name) };
+    line.status = "found_manual";
+    line.include = true;
+    line.note = `Added by you: ${saved.map((f) => f.name).join(", ")}.`;
+    run.steps.push({ at: this.now().toISOString(), level: "info", text: `${line.n}. ${line.vendor}: ${line.note}` });
+    run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
+    return this.redraft(run);
+  }
+
+  /**
    * The wider photo search you allowed: for each receipt the first search did not find, photos up
    * to wideDaysAfter days after the charge. A found receipt goes straight into the saved draft.
    */
@@ -596,6 +631,8 @@ function describe(line: ExpenseLine): string {
   switch (line.status) {
     case "found_gmail":
       return `receipt found in Gmail (${line.files.length} file${line.files.length === 1 ? "" : "s"}).`;
+    case "found_manual":
+      return line.note;
     case "found_photo":
       return `receipt photo found in Photos (${line.source?.kind === "photo" ? line.source.filename : "photo"}).`;
     case "found_portal":
@@ -607,6 +644,11 @@ function describe(line: ExpenseLine): string {
     default:
       return `not found. ${line.note}`.trim();
   }
+}
+
+/** The same expense in two runs of the same email: same vendor wording, date and amount. */
+function lineKey(l: Pick<ExpenseLine, "vendor" | "date" | "amount" | "currency">): string {
+  return `${l.vendor.toLowerCase()}|${l.date}|${l.amount ?? ""}|${l.currency}`;
 }
 
 function localDay(d: Date, tz: string): string {
