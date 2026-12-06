@@ -367,3 +367,35 @@ test("the month folder follows the pattern in config, for example Croatian month
   assert.equal(run.folder, path.join(h.cfg.expenses!.receiptsDir, "2026", "10 Listopad"));
   assert.equal(fs.readdirSync(run.folder).length, 6);
 });
+
+test("a request covering two months files each receipt in the month of its charge, and the numbering does not depend on her order", async () => {
+  const mixed = {
+    is_receipt_request: true,
+    period: "2026-11",
+    // Listed newest first, as Ivana sometimes does.
+    expenses: [
+      { vendor: "NOTION LABS", description: "", date: "2026-11-05", amount: "10.00", currency: "USD", source_text: "05.11. NOTION" },
+      { vendor: "GRANOLA.AI", description: "", date: "2026-10-03", amount: "14.00", currency: "USD", source_text: "03.10. GRANOLA" },
+    ],
+    other_requests: "",
+  };
+  const answers: Record<string, unknown>[] = [mixed, { ...mixed, expenses: [...mixed.expenses].reverse() }];
+  const h = harness({ extract: () => answers.shift() ?? new Error("no more") });
+  h.mailbox.addMail({ from: IVANA, subject: "Računi / Listopad i Studeni", text: "Fale Granola (listopad) i Notion (studeni).", at: NOW - 60_000 });
+  h.mailbox.addMail({ from: "Granola <billing@granola.ai>", subject: "Your Granola receipt", text: "Amount paid $14.00", at: Date.UTC(2026, 9, 3, 9), attachments: [{ filename: "Invoice-GR.pdf", data: PDF("g") }] });
+  h.mailbox.addMail({ from: "Notion <billing@mail.notion.so>", subject: "Your receipt from Notion Labs, Inc.", text: "Amount paid $10.00", at: Date.UTC(2026, 10, 5, 6), attachments: [{ filename: "Invoice-NO.pdf", data: PDF("n") }] });
+  const run = await h.agent().run("dashboard");
+
+  const root = h.cfg.expenses!.receiptsDir;
+  assert.deepEqual(run.lines.map((l) => l.vendor), ["GRANOLA.AI", "NOTION LABS"], "sorted by charge date");
+  assert.deepEqual(fs.readdirSync(path.join(root, "2026", "10 October")), ["01 2026-10-03 Granola 14.00 USD.pdf"]);
+  assert.deepEqual(fs.readdirSync(path.join(root, "2026", "11 November")), ["02 2026-11-05 Notion 10.00 USD.pdf"]);
+  assert.deepEqual(run.folders, [path.join(root, "2026", "10 October"), path.join(root, "2026", "11 November")]);
+  assert.ok(run.steps.some((s) => s.text === "Receipts filed in: 2026/10 October, 2026/11 November."));
+
+  // The same list read in the other order next time: same numbers, same files, nothing removed.
+  const again = await h.agent().run("dashboard");
+  assert.deepEqual(again.lines.map((l) => l.n + " " + l.vendor), ["1 GRANOLA.AI", "2 NOTION LABS"]);
+  assert.ok(!again.steps.some((s) => /Removed/.test(s.text)));
+  assert.equal(fs.readdirSync(path.join(root, "2026", "10 October")).length, 1);
+});

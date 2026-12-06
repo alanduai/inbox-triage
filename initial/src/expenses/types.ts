@@ -142,6 +142,8 @@ export interface ExpenseRun {
   } | null;
   lines: ExpenseLine[];
   folder: string;
+  // Every month folder this run filed receipts in: each receipt goes to the month of its charge.
+  folders?: string[];
   draft: {
     id: string;
     messageId: string;

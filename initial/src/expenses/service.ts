@@ -87,7 +87,7 @@ export function realAgent(cfg: LoadedConfig): ExpenseAgent {
         cfg,
         new PlaywrightBrowser({ profileDir: profileDir(cfg), headless: x.browser.headless, channel: x.browser.channel, executablePath: x.browser.executablePath, renderPdf: (html) => renderer.htmlToPdf(html) }),
         anthropicCreate(client),
-        { maxSteps: x.browser.maxSteps, startUrls: x.portals },
+        { maxSteps: x.browser.maxSteps, startUrls: x.portals, screenshotsDir: dataPath(cfg, path.join("expenses", "screenshots")) },
       )
     : null;
   const deps: AgentDeps = {
@@ -128,7 +128,7 @@ export function setupChecks(cfg: LoadedConfig): SetupCheck[] {
   const hasToken = fs.existsSync(dataPath(cfg, x.gmail.tokenFile));
   checks.push(
     !hasToken
-      ? { name: "Gmail drafts", level: "fail", detail: "Not signed in yet. On the Mac mini run: npm run expenses -- auth" }
+      ? { name: "Gmail drafts", level: "fail", detail: "Not signed in yet. On this Mac run: npm run expenses -- auth" }
       : EXPENSES_GMAIL_SCOPES.every((s) => scopes.includes(s))
         ? { name: "Gmail drafts", level: "ok", detail: `Can read mail and save drafts for ${x.gmail.account ?? cfg.gmail.account}. It never sends.` }
         : { name: "Gmail drafts", level: "fail", detail: "The token cannot save drafts. Run: npm run expenses -- auth" },
@@ -154,7 +154,7 @@ export function setupChecks(cfg: LoadedConfig): SetupCheck[] {
         ? { name: "Amazon.de, Claude, OpenAI", level: "fail", detail: "Playwright is not installed. Run: npm ci && npx playwright install chromium" }
         : fs.existsSync(profile)
           ? { name: "Amazon.de, Claude, OpenAI", level: "ok", detail: "Browser profile ready. If a portal asks to sign in again: npm run expenses -- login <amazon|claude|openai>" }
-          : { name: "Amazon.de, Claude, OpenAI", level: "warn", detail: "Not signed in yet. On the Mac mini run: npm run expenses -- login amazon (then claude, openai)" },
+          : { name: "Amazon.de, Claude, OpenAI", level: "warn", detail: "Not signed in yet. On this Mac run: npm run expenses -- login amazon (then claude, openai)" },
     );
   }
   checks.push({

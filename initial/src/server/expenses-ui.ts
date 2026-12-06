@@ -242,7 +242,8 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
       fact("Request", '"' + r.request.subject + '" from ' + (r.request.fromName ? r.request.fromName + " · " : "") + r.request.fromEmail + ", " + when(r.request.receivedAt));
       if (r.request.otherRequests) fact("She also asks", r.request.otherRequests);
     }
-    if (r.folder) fact("Folder", r.folder, "path");
+    if (r.folders && r.folders.length) fact(r.folders.length === 1 ? "Folder" : "Folders", r.folders.join("\n"), "path");
+    else if (r.folder) fact("Folder", r.folder, "path");
     if (r.draft) fact("Draft", r.draft.attached.length + " attachment" + (r.draft.attached.length === 1 ? "" : "s") + ", " + (r.draft.bytes / 1e6).toFixed(1) + " MB, saved " + when(r.draft.updatedAt));
     var al = $("r-alerts"); al.replaceChildren();
     if (r.request && r.request.alreadyAnswered) al.appendChild(el("p", "alert", "You already replied to this email. Check that this draft is still needed before sending it."));
@@ -296,7 +297,7 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
 
   $("run").addEventListener("click", function () {
     var who = S.state ? S.state.accountant : "the accountant";
-    if (!window.confirm("Run the expenses reconciliation now?\n\nIt reads Gmail, may open Amazon.de, Claude and OpenAI in the Mac mini's browser, saves receipts to the month folder and saves a reply to " + who + " as a Gmail draft. Nothing is sent.")) return;
+    if (!window.confirm("Run the expenses reconciliation now?\n\nIt reads Gmail, may open Amazon.de, Claude and OpenAI in this Mac's browser, saves receipts to the month folders and saves a reply to " + who + " as a Gmail draft. Nothing is sent.")) return;
     if (window.Notification && Notification.permission === "default") { try { Notification.requestPermission(); } catch (e) { /* ignore */ } }
     $("run").disabled = true;
     api("POST", "/api/expenses/run").then(function (x) { S.sel = x.runId; toast("Started."); loadState(); }).catch(function (e) { $("run").disabled = false; toast(e.message); });

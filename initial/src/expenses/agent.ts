@@ -175,7 +175,10 @@ export class ExpenseAgent {
       otherRequests: extraction.otherRequests,
       unreadAttachments: unread,
     };
-    run.lines = extraction.expenses.map((e, i) => {
+    // Sorted by charge date, so each receipt keeps its number (and file name) when a later run reads
+    // Ivana's list in another order.
+    const ordered = [...extraction.expenses].sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999") || a.vendor.localeCompare(b.vendor) || (a.amount ?? 0) - (b.amount ?? 0));
+    run.lines = ordered.map((e, i) => {
       const v = this.vendorFor(e);
       return { ...e, n: i + 1, vendorId: v.id, vendorName: v.name, status: "pending", include: false, source: null, receipt: null, files: [], note: "" };
     });
@@ -212,6 +215,8 @@ export class ExpenseAgent {
       const removed = removeStale(previous.lines.flatMap((l) => l.files), run.lines.flatMap((l) => l.files));
       if (removed.length) step(`Removed ${removed.length} file${removed.length === 1 ? "" : "s"} an earlier run saved that no longer match.`);
     }
+    run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
+    if (run.folders.length) step(`Receipts filed in: ${run.folders.map((f) => path.relative(this.x.receiptsDir, f) || f).join(", ")}.`);
     await this.writeDraft(run, previous, step);
 
     const good = attachedLines(run);
@@ -232,6 +237,12 @@ export class ExpenseAgent {
     } catch {
       return "";
     }
+  }
+
+  /** The month folder of a receipt: the month of its charge, or the month her email asks about. */
+  private folderFor(run: ExpenseRun, line: ExpenseLine): string {
+    const month = /^\d{4}-\d{2}-\d{2}$/.test(line.date) ? line.date.slice(0, 7) : run.period;
+    return monthFolder(this.x.receiptsDir, month, this.x.monthFolder);
   }
 
   private vendorFor(e: Expense): VendorProfile {
@@ -323,7 +334,7 @@ export class ExpenseAgent {
     const m = best.find((c) => c.message.id === choice.candidateId)!.message;
     const files = [];
     const notes: string[] = [];
-    const folder = monthFolder(this.x.receiptsDir, run.period, this.x.monthFolder);
+    const folder = this.folderFor(run, line);
     for (const name of choice.attachments) {
       const ref = m.attachments.find((a) => a.filename === name);
       if (!ref) continue;
@@ -364,7 +375,7 @@ export class ExpenseAgent {
     const name = PORTALS[portal].name;
     if (r.status === "login_required") {
       line.status = "login_required";
-      line.note = `${name} needs you to sign in again. On the Mac mini run: npm run expenses -- login ${portal}`;
+      line.note = `${name} needs you to sign in again. ${r.note} On this Mac run: npm run expenses -- login ${portal}`.replace(/\s+/g, " ");
       return;
     }
     if (r.status !== "found" || !r.files.length) {
@@ -372,7 +383,7 @@ export class ExpenseAgent {
       line.note = `${line.note} ${name}: ${r.note || "not found"}`.trim();
       return;
     }
-    const folder = monthFolder(this.x.receiptsDir, run.period, this.x.monthFolder);
+    const folder = this.folderFor(run, line);
     line.files = r.files.map((f, i) => {
       const data = fs.readFileSync(f.path);
       const ext = isPdf(data) ? ".pdf" : `.${isImage(data) ?? "bin"}`;

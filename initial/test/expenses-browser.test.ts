@@ -162,11 +162,16 @@ test("an expired session stops at the sign-in page without asking Claude, and th
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const browser = new PlaywrightBrowser({ profileDir: tempDir("profile-"), headless: true, renderPdf: async () => PDF("x") });
   const script = scripted([]);
-  const fetcher = new BrowserPortalFetcher(testConfig(), browser, script.create, { maxSteps: 5, portals: { claude: portalFor(base, "/account") } });
+  const shots = tempDir("shots-");
+  const fetcher = new BrowserPortalFetcher(testConfig(), browser, script.create, { maxSteps: 5, portals: { claude: portalFor(base, "/account") }, screenshotsDir: shots });
   try {
     const r = await fetcher.fetch(task(tempDir("s-")));
     assert.equal(r.status, "login_required");
     assert.equal(script.calls.length, 0);
+    // You can see what the portal showed: the address without its query, and a screenshot.
+    assert.match(r.note, /^Test portal showed its sign-in page \(http:\/\/127\.0\.0\.1:\d+\/login, "Billing"\)\. Screenshot: .*r1-test\.png$/);
+    assert.equal(r.url.includes("?"), false);
+    assert.ok(fs.statSync(path.join(shots, "r1-test.png")).size > 0);
     const again = await fetcher.fetch(task(tempDir("s-")));
     assert.equal(again.status, "login_required");
   } finally {
