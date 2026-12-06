@@ -491,7 +491,7 @@ test("your files without numbers are read and each goes to the missing expense w
 
   assert.deepEqual(r.added.map((a) => [a.n, a.files]), [[1, ["Rechnung-1.pdf"]], [2, ["Rechnung-2.pdf", "Rechnung-2-Teil.pdf"]]]);
   assert.deepEqual(r.skipped.map((s) => s.file).sort(), ["Gutschrift.pdf", "Other.pdf", "notes.txt"]);
-  assert.match(r.skipped.find((s) => s.file === "Other.pdf")!.why, /no missing expense of 59\.00 EUR/);
+  assert.match(r.skipped.find((s) => s.file === "Other.pdf")!.why, /no missing expense fits IKEA, 59\.00 EUR, 2026-11-10/);
   assert.equal(r.run.lines[0]!.status, "found_manual");
   assert.equal(r.run.lines[2]!.status, "not_found", "the 195.42 order got no file");
   const mime = parseMime(mailbox.drafts.get(r.run.draft!.id)!.raw);
@@ -540,4 +540,42 @@ test("files you attach for context go into the draft and its text, and a later r
   assert.deepEqual(again.extras!.map((e) => e.filename), ["00 Dodatno - Amazon-Gutschrift.pdf"]);
   assert.ok(fs.existsSync(again.extras![0]!.path), "not removed as stale");
   assert.ok(parseMime(h.mailbox.drafts.get(again.draft!.id)!.raw).files.some((f) => f.filename.startsWith("00 Dodatno")));
+});
+
+test("invoices in dollars go to the right month even when the bank shows one charge in euros", async () => {
+  const cfg = expensesConfig({ browser: { enabled: false } });
+  const mailbox = new FakeMailbox();
+  mailbox.addMail({ from: IVANA, subject: "Računi", text: "Fali OpenAI.", at: NOW - 60_000 });
+  const list = {
+    is_receipt_request: true,
+    period: "2026-11",
+    expenses: [
+      { vendor: "OpenAi", description: "", date: "2026-10-12", amount: "90.32", currency: "EUR", source_text: "12.10. OPENAI 90,32 EUR" },
+      { vendor: "Openai", description: "", date: "2026-11-12", amount: "100.00", currency: "USD", source_text: "12.11. OPENAI 100 USD" },
+    ],
+    other_requests: "",
+  };
+  const printed: Record<string, Record<string, unknown>> = {
+    "Invoice-OCT.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-10-12", total: "100.00", currency: "USD" },
+    "Receipt-OCT.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-10-12", total: "100.00", currency: "USD" },
+    "Invoice-NOV.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-11-12", total: "100.00", currency: "USD" },
+    "Receipt-NOV.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-11-12", total: "100.00", currency: "USD" },
+  };
+  const claude = fakeClaude({
+    extract: () => list,
+    choose: () => ({ candidate_id: "", attachments: [], receipt_amount: "", receipt_currency: "", receipt_date: "", invoice_number: "", confidence: "low", reason: "none" }),
+    documents: (params) => {
+      const names = (params.messages[0]!.content as Anthropic.Beta.BetaContentBlockParam[]).flatMap((b) => (b.type === "text" && /^File \d+: /.test(b.text) ? [b.text.replace(/^File \d+: /, "")] : []));
+      return { files: names.map((n, index) => ({ index, ...printed[n] })) };
+    },
+  });
+  const runs = new RunStore(path.join(cfg.dataDirAbs, "expenses", "runs"));
+  const agent = () => new ExpenseAgent({ cfg, mailbox, brain: claudeBrain(claude.client, cfg, "Bea"), portals: null, renderer: null, runs, notify: async () => [], stagingRoot: path.join(cfg.dataDirAbs, "st"), now: () => new Date(NOW) });
+  const run = await agent().run("cli");
+  const downloads = tempDir("dl-");
+  for (const name of Object.keys(printed)) fs.writeFileSync(path.join(downloads, name), PDF(name));
+  const r = await agent().addFilesAuto(runs.get(run.id)!, Object.keys(printed).map((n) => path.join(downloads, n)));
+  assert.deepEqual(r.added.map((a) => [a.n, a.files.sort()]), [[1, ["Invoice-OCT.pdf", "Receipt-OCT.pdf"]], [2, ["Invoice-NOV.pdf", "Receipt-NOV.pdf"]]]);
+  assert.deepEqual(r.skipped, []);
+  assert.equal(path.basename(path.dirname(r.run.lines[0]!.files[0]!.path)), "10 October");
 });

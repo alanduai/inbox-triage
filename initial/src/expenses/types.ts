@@ -162,6 +162,9 @@ export interface ExpenseRun {
   draftOutdated: boolean;
   // Files you attached for context (not receipts of an expense on her list), sent with the draft.
   extras?: SavedFile[];
+  // Receipts read on photos in this run, so a photo read while searching for one expense can still
+  // match another without being sent to Claude again.
+  photoReadings?: { id: string; filename: string; date: string; merchant: string; receiptDate: string; total: number | null; currency: string }[];
   // Photos already shown to Claude in this run, so a wider search never sends them again.
   photosChecked?: string[];
   steps: RunStep[];

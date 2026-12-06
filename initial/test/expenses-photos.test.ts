@@ -146,3 +146,30 @@ test("with photos off, nothing is read from the library", async () => {
   assert.equal(photos.lists.length, 0);
   assert.equal(run.lines[0]!.status, "not_found");
 });
+
+test("a receipt photo read while searching for one expense still matches another, without being sent again", async () => {
+  // Tosca and Molino on the same afternoon: the Tosca search reads both photos first.
+  const photos = new FakePhotos([
+    { id: "T", date: at("2026-11-25T12:20:00Z"), filename: "IMG_6664.HEIC", shows: "receipt|TOSCA Ristorante|1000.00|CHF" },
+    { id: "M", date: at("2026-11-25T12:31:00Z"), filename: "IMG_6665.HEIC", shows: "receipt|Molino La Praille|36.00|CHF" },
+  ]);
+  const h = setup(photos);
+  h.claude.calls.length = 0;
+  const list = {
+    is_receipt_request: true,
+    period: "2026-11",
+    expenses: [
+      { vendor: "Tosca Geneva", description: "", date: "2026-11-25", amount: "1000.00", currency: "CHF", source_text: "a" },
+      { vendor: "Molino La Praille", description: "", date: "2026-11-26", amount: "36.00", currency: "CHF", source_text: "b" },
+    ],
+    other_requests: "",
+  };
+  const claude = fakeClaude({ extract: () => list, choose: () => ({ candidate_id: "", attachments: [], receipt_amount: "", receipt_currency: "", receipt_date: "", invoice_number: "", confidence: "low", reason: "none" }), photos: readPhotos });
+  const agent = new ExpenseAgent({ cfg: h.cfg, mailbox: h.mailbox, brain: claudeBrain(claude.client, h.cfg, "Bea"), portals: null, renderer: null, photos, runs: h.runs, notify: async () => [], stagingRoot: path.join(h.cfg.dataDirAbs, "st2"), now: () => new Date(NOW) });
+  const run = await agent.run("dashboard");
+  assert.deepEqual(run.lines.map((l) => [l.vendor, l.status]), [["Tosca Geneva", "found_photo"], ["Molino La Praille", "found_photo"]]);
+  const sent = claude.calls.filter((c) => c.kind === "photos").flatMap((c) => (c.params.messages[0]!.content as Anthropic.Beta.BetaContentBlockParam[]).filter((b) => b.type === "image"));
+  assert.equal(sent.length, 2, "each photo is shown to Claude once");
+  assert.deepEqual(photos.exported, ["T", "M", "M"], "the Molino photo is exported again, not read again");
+  assert.ok(fs.existsSync(run.lines[1]!.files[0]!.path));
+});

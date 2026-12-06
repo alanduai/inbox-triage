@@ -103,9 +103,11 @@ function days(a: string, b: string): number {
 }
 
 /**
- * Gives each file to the missing expense with the same total (same currency when both are known),
- * preferring the one whose name and date fit. A file that fits no expense, or two equally well, is
- * left out and reported. Several files can go to one expense (an invoice and its receipt).
+ * Gives each file to the missing expense it fits best: the same total (same currency) counts most,
+ * then the seller's name and a date close to the charge. A charge converted by the bank (a $100
+ * invoice shown as 90.32 EUR) fits by name and date alone. A date weeks away rules an expense out,
+ * so October's invoice never goes to November's charge of the same amount. A file that fits no
+ * expense, or two equally well, is left out and reported. Several files can go to one expense.
  */
 export function assignDocuments(lines: ExpenseLine[], docs: DocReceipt[]): { assigned: Map<number, DocReceipt[]>; unassigned: { doc: DocReceipt; why: string }[] } {
   const open = lines.filter((l) => !l.status.startsWith("found_") && !l.files.length);
@@ -117,16 +119,26 @@ export function assignDocuments(lines: ExpenseLine[], docs: DocReceipt[]): { ass
       continue;
     }
     const nameFits = (l: ExpenseLine) => distinctiveWords(`${l.vendor} ${l.vendorName}`).some((w) => words(doc.merchant).includes(w));
-    const byAmount = open.filter((l) => l.amount !== null && doc.total !== null && sameAmount(l.amount, doc.total) && (!l.currency || !doc.currency || l.currency === doc.currency));
-    let pick: ExpenseLine | undefined;
-    if (byAmount.length === 1) pick = byAmount[0];
-    else if (byAmount.length > 1) {
-      const ranked = [...byAmount].sort((a, b) => Number(nameFits(b)) - Number(nameFits(a)) || days(a.date, doc.date) - days(b.date, doc.date));
-      const [first, second] = ranked;
-      if (first && (!second || nameFits(first) !== nameFits(second) || days(first.date, doc.date) < days(second.date, doc.date))) pick = first;
-    }
+    const amountFits = (l: ExpenseLine) => l.amount !== null && doc.total !== null && sameAmount(l.amount, doc.total) && (!l.currency || !doc.currency || l.currency === doc.currency);
+    const score = (l: ExpenseLine): number | null => {
+      const d = days(l.date, doc.date);
+      const amount = amountFits(l);
+      const name = nameFits(l);
+      if (d !== 99 && d > 20) return null;
+      if (!amount && !(name && d <= 10)) return null;
+      return (amount ? 5 : 0) + (name ? 3 : 0) + (d <= 3 ? 3 : d <= 10 ? 1 : 0);
+    };
+    const ranked = open.flatMap((l) => {
+      const s = score(l);
+      return s === null ? [] : [{ l, s }];
+    }).sort((a, b) => b.s - a.s);
+    const [first, second] = ranked;
+    const pick = first && (!second || first.s > second.s) ? first.l : undefined;
     if (!pick) {
-      unassigned.push({ doc, why: byAmount.length ? `fits ${byAmount.length} expenses equally (${doc.total?.toFixed(2)} ${doc.currency})` : `no missing expense of ${doc.total === null ? "an unreadable total" : `${doc.total.toFixed(2)} ${doc.currency}`}` });
+      unassigned.push({
+        doc,
+        why: ranked.length > 1 ? `fits ${ranked.length} expenses equally (${doc.merchant}, ${doc.total?.toFixed(2) ?? "?"} ${doc.currency}, ${doc.date || "no date"})` : `no missing expense fits ${doc.merchant || "it"}, ${doc.total === null ? "unreadable total" : `${doc.total.toFixed(2)} ${doc.currency}`}${doc.date ? `, ${doc.date}` : ""}`,
+      });
       continue;
     }
     assigned.set(pick.n, [...(assigned.get(pick.n) ?? []), doc]);

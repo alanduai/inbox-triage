@@ -447,7 +447,13 @@ export class ExpenseAgent {
     const p = this.x.photos;
     const w = photoWindow(line.date, p.daysBefore, mode === "narrow" ? p.daysAfter : p.wideDaysAfter, this.d.cfg.tz);
     const checked = new Set(run.photosChecked ?? []);
-    let refs = (await this.d.photos!.list(w.from, w.to)).filter((r) => !checked.has(r.id));
+    const inWindow = await this.d.photos!.list(w.from, w.to);
+    let refs = inWindow.filter((r) => !checked.has(r.id));
+    // Receipts already read in this run (for another expense) that were taken in this window.
+    const ids = new Set(inWindow.map((r) => r.id));
+    const known: PhotoReceipt[] = (run.photoReadings ?? [])
+      .filter((r) => ids.has(r.id))
+      .map((r) => ({ ref: { id: r.id, filename: r.filename, date: new Date(r.date) }, path: "", merchant: r.merchant, date: r.receiptDate, total: r.total, currency: r.currency }));
     const span = `${localDay(w.from, this.d.cfg.tz)} to ${localDay(w.to, this.d.cfg.tz)}`;
     let capped = "";
     if (refs.length > p.maxPerSearch) {
@@ -462,14 +468,24 @@ export class ExpenseAgent {
       const exported = await this.d.photos!.export(refs, path.join(this.d.stagingRoot, run.id, "photos", `${line.n}-${mode}`), p.maxPixels);
       run.photosChecked = [...checked, ...refs.map((r) => r.id)];
       receipts = await this.d.brain.readPhotos(exported);
+      run.photoReadings = [
+        ...(run.photoReadings ?? []),
+        ...receipts.map((r) => ({ id: r.ref.id, filename: r.ref.filename, date: r.ref.date.toISOString(), merchant: r.merchant, receiptDate: r.date, total: r.total, currency: r.currency })),
+      ];
     }
-    const match = matchPhoto(line, receipts, used);
+    const match = matchPhoto(line, [...receipts, ...known], used);
     if (!match) {
       line.photoSearch = mode;
       line.note = `${line.note} Not in your photos from ${span}.${capped}${mode === "narrow" ? " A wider search needs your OK." : ""}`.trim();
       return;
     }
     const r = match.receipt;
+    if (!r.path) {
+      // Read earlier for another expense: export just this photo again; Claude does not see it twice.
+      const [again] = await this.d.photos!.export([r.ref], path.join(this.d.stagingRoot, run.id, "photos", `${line.n}-${mode}-again`), p.maxPixels);
+      if (!again) throw new Error(`Could not export ${r.ref.filename} from Photos`);
+      r.path = again.path;
+    }
     line.files = [saveReceipt(this.folderFor(run, line), receiptFileName(line, run.period, ".jpg", r.ref.filename || "photo", 0), fs.readFileSync(r.path))];
     line.receipt = { amount: r.total, currency: r.currency, date: r.date, invoiceNumber: "" };
     line.source = { kind: "photo", id: r.ref.id, filename: r.ref.filename, date: r.ref.date.toISOString() };
