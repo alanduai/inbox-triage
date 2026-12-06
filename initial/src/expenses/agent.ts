@@ -10,6 +10,7 @@ import { buildMime, draftBody, mimeTypeFor, replySubject } from "./draft.js";
 import { extractRequest, finalizeExtraction, looksLikeRequest, readableAttachment, type ExtractInput, type ModelExtraction } from "./extract.js";
 import { chooseReceipt, finalizeChoice, reviewReason, type ModelChoice } from "./match.js";
 import type { Notifier } from "./notify.js";
+import { assignDocuments, readableFile, readDocuments, type DocReceipt } from "./files.js";
 import { matchPhoto, photoWindow, readReceipts, type PhotoReceipt, type PhotoRef, type PhotoSource } from "./photos.js";
 import { PORTALS } from "./portals/guard.js";
 import { emailAsHtml, isImage, isPdf, monthFolder, receiptFileName, removeStale, saveReceipt } from "./receipts.js";
@@ -24,6 +25,8 @@ export interface Brain {
   choose(expense: Expense, vendorName: string, candidates: Candidate[]): Promise<ModelChoice>;
   // Keeps only the photos that show a receipt, with what is printed on them.
   readPhotos(photos: { ref: PhotoRef; path: string }[]): Promise<PhotoReceipt[]>;
+  // Reads seller, date and total from files you hand over (PDFs, pictures).
+  readDocuments(files: string[]): Promise<DocReceipt[]>;
 }
 
 export function claudeBrain(client: Anthropic, cfg: LoadedConfig, company: string): Brain {
@@ -31,6 +34,7 @@ export function claudeBrain(client: Anthropic, cfg: LoadedConfig, company: strin
     extract: (input) => extractRequest(client, cfg, input),
     choose: (expense, vendorName, candidates) => chooseReceipt(client, cfg, company, expense, vendorName, candidates),
     readPhotos: (photos) => readReceipts(client, cfg, photos),
+    readDocuments: (files) => readDocuments(client, cfg, files),
   };
 }
 
@@ -330,7 +334,7 @@ export class ExpenseAgent {
     const vendor = this.vendors.find((v) => v.id === line.vendorId) ?? adHocVendor(line.vendor);
     const window = searchWindow(line, run.period, this.x.searchWindowDays, this.d.cfg.tz);
     const ids: string[] = [];
-    for (const q of receiptQueries(vendor, window, this.x.accountant.emails)) {
+    for (const q of receiptQueries(vendor, window, this.x.accountant.emails, this.d.cfg.owner.emails)) {
       const r = await this.d.mailbox.listIds(q, 1);
       for (const id of r.ids.slice(0, MAX_IDS_PER_QUERY)) if (!ids.includes(id)) ids.push(id);
     }
@@ -472,6 +476,32 @@ export class ExpenseAgent {
     const line = run.lines.find((l) => l.n === n);
     if (!line) throw new Error(`No line ${n} in this run. See the numbers with: npm run expenses -- lines`);
     if (!files.length) throw new Error("Name at least one file to add");
+    this.attachFiles(run, line, files);
+    return this.redraft(run);
+  }
+
+  /**
+   * Your files without numbers: Claude reads seller, date and total on each, and each file goes to
+   * the missing expense with the same total. What fits nothing, or fits two equally, is reported.
+   */
+  async addFilesAuto(run: ExpenseRun, files: string[]): Promise<{ run: ExpenseRun; added: { n: number; vendor: string; files: string[] }[]; skipped: { file: string; why: string }[] }> {
+    const skipped: { file: string; why: string }[] = [];
+    const readable = files.filter((f) => (readableFile(f) ? true : (skipped.push({ file: path.basename(f), why: "not a PDF or a picture" }), false)));
+    const docs = readable.length ? await this.d.brain.readDocuments(readable) : [];
+    const { assigned, unassigned } = assignDocuments(run.lines, docs);
+    for (const u of unassigned) skipped.push({ file: u.doc.name, why: u.why });
+    const added: { n: number; vendor: string; files: string[] }[] = [];
+    for (const [n, list] of assigned) {
+      const line = run.lines.find((l) => l.n === n)!;
+      this.attachFiles(run, line, list.map((d) => d.path));
+      added.push({ n, vendor: line.vendor, files: list.map((d) => d.name) });
+    }
+    if (added.length) await this.redraft(run);
+    else this.save(run);
+    return { run, added, skipped };
+  }
+
+  private attachFiles(run: ExpenseRun, line: ExpenseLine, files: string[]): void {
     const saved = files.map((file, i) => {
       if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`No such file: ${file}`);
       const data = fs.readFileSync(file);
@@ -487,7 +517,6 @@ export class ExpenseAgent {
     line.note = `Added by you: ${saved.map((f) => f.name).join(", ")}.`;
     run.steps.push({ at: this.now().toISOString(), level: "info", text: `${line.n}. ${line.vendor}: ${line.note}` });
     run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
-    return this.redraft(run);
   }
 
   /**

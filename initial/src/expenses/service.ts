@@ -235,6 +235,17 @@ export class ExpenseService {
     }
   }
 
+  /** Your files without numbers: each goes to the missing expense with the same total. */
+  async addFilesAuto(runId: string, files: string[]) {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().addFilesAuto(run, files);
+    } finally {
+      releaseLock(this.cfg);
+    }
+  }
+
   /** The wider photo search, which you allow from the dashboard or the command line. */
   async widePhotos(runId: string): Promise<ExpenseRun> {
     const run = this.idle(runId);

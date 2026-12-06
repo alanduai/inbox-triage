@@ -34,6 +34,8 @@ const HELP = `inbox-triage <command>
   expenses status           show the setup checks and the latest run
   expenses lines            list the latest run's expenses with their numbers and status
   expenses add <n> <files>  attach your own receipt files to expense number n of the latest run
+  expenses add-files <files> | --latest <count> <folder>
+                            let the agent read your files and match each to a missing expense by its total
   expenses photos <date>    list the photos Apple Photos has around a date (YYYY-MM-DD), to test access
   expenses photos-wide      allow the two-week photo search for the latest run's missing receipts
 `;
@@ -186,6 +188,34 @@ async function expensesCommand(args: string[]): Promise<number> {
       const line = run.lines.find((l) => l.n === n)!;
       console.log(`${line.n}. ${line.vendor}: ${line.files.map((f) => f.filename).join(", ")} saved in ${path.dirname(line.files[0]!.path)}.`);
       console.log(run.draft ? `The draft to Ivana now has ${run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "add-files": {
+      let files = args.slice(1);
+      if (files[0] === "--latest") {
+        const { latestFiles } = await import("./expenses/files.js");
+        const count = Number(files[1]);
+        if (!Number.isInteger(count) || count < 1 || !files[2]) {
+          console.log("Usage: npm run expenses -- add-files --latest 6 ~/Downloads");
+          return 1;
+        }
+        files = latestFiles(path.resolve(files[2]), count);
+      }
+      if (!files.length) {
+        console.log("Usage: npm run expenses -- add-files <file> [more files]   or   add-files --latest 6 ~/Downloads");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      console.log(`Reading ${files.length} file${files.length === 1 ? "" : "s"}: ${files.map((f) => path.basename(f)).join(", ")}`);
+      const r = await svc.addFilesAuto(last.id, files.map((f) => path.resolve(f)));
+      for (const a of r.added) console.log(`  ${a.n}. ${a.vendor}: ${a.files.join(", ")}`);
+      for (const s of r.skipped) console.log(`! left out ${s.file}: ${s.why}`);
+      console.log(r.run.draft ? `The draft to Ivana now has ${r.run.draft.attached.length} attachments.` : "No draft saved.");
       return 0;
     }
     case "photos-wide": {
