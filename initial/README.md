@@ -161,7 +161,7 @@ On the dashboard you can untick or tick each receipt and press **Update draft**:
    npm run expenses -- login claude
    npm run expenses -- login openai
    ```
-   Google often blocks "Sign in with Google" in automated browsers, so use email sign-in for Claude and OpenAI, or set `expenses.browser.channel` to `"chrome"` to use your installed Google Chrome. Amazon asks to sign in again from time to time; the dashboard says when.
+   Google often blocks "Sign in with Google" in automated browsers, so use email sign-in for Claude and OpenAI, or set `expenses.browser.channel` to `"chrome"` to use your installed Google Chrome. Amazon asks to sign in again from time to time; the dashboard says when. Sign in and run with the same network: a VPN that changes your address between the sign-in and the run (or during it) makes Amazon ask for the sign-in again. Tick **Keep me signed in** on Amazon's sign-in page.
 4. Check: `npm run expenses -- status`, or the **Setup** panel on the dashboard. Then restart the service (`deploy/install-launchd.sh` again) so the dashboard has the Run button.
 
 Vendors that recur (Granola, Wispr Flow, Notion, Claude, OpenAI, Amazon) are built in with their sending domains. Add others, or change these, under `expenses.vendors`. An expense from a vendor not in the list is still searched for by name in Gmail.
