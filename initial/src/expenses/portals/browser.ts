@@ -233,7 +233,8 @@ export class BrowserPortalFetcher implements PortalFetcher {
   async fetch(task: PortalTask): Promise<PortalResult> {
     const portal = this.portal(task.portal);
     const result: PortalResult = { status: "not_found", files: [], url: "", invoiceNumber: "", invoiceDate: "", amount: null, currency: "", note: "", steps: 0 };
-    if (this.loginRequired.has(portal.id)) return { ...result, status: "login_required", note: `${portal.name} needs you to sign in again.` };
+    // Already stopped earlier in this run: the first line for this portal says where and why.
+    if (this.loginRequired.has(portal.id)) return { ...result, status: "login_required", note: "" };
     const startUrls = this.opts.startUrls?.[portal.id] ?? portal.startUrls;
     const context = await this.browser.context();
     const page = await context.newPage();
