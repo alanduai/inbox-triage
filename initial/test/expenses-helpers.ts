@@ -98,9 +98,9 @@ export class FakeMailbox implements MailboxApi {
     this.extraMeta.set(threadId, list);
   }
 
-  async listIds(query: string): Promise<{ ids: string[]; truncated: boolean }> {
+  async listIds(query: string, _maxPages?: number, includeSpamTrash = false): Promise<{ ids: string[]; truncated: boolean }> {
     this.queries.push(query);
-    const ids = [...this.messages.values()].filter((m) => matches(m, query)).sort((a, b) => b.internalDate.getTime() - a.internalDate.getTime()).map((m) => m.id);
+    const ids = [...this.messages.values()].filter((m) => (includeSpamTrash || !m.labelIds.includes("TRASH")) && matches(m, query)).sort((a, b) => b.internalDate.getTime() - a.internalDate.getTime()).map((m) => m.id);
     return { ids, truncated: false };
   }
 
@@ -152,6 +152,7 @@ function tokens(q: string): string[] {
 
 function term(m: ParsedMessage, t: string): boolean {
   const hay = `${m.from.name} ${m.from.email} ${m.subject} ${m.text} ${m.attachments.map((a) => a.filename).join(" ")}`.toLowerCase();
+  if (t.startsWith("subject:")) return m.subject.toLowerCase().includes(t.slice(8).toLowerCase());
   if (t.startsWith("from:")) return m.from.email.toLowerCase().includes(t.slice(5).toLowerCase());
   if (t.startsWith("to:")) return m.to.some((a) => a.email.toLowerCase() === t.slice(3).toLowerCase());
   if (t.startsWith("after:")) return m.internalDate.getTime() / 1000 >= Number(t.slice(6));
@@ -172,16 +173,16 @@ function matches(m: ParsedMessage, q: string): boolean {
 type Responder = (params: Anthropic.Beta.MessageCreateParamsNonStreaming) => Record<string, unknown> | Error;
 
 /** A Claude client that answers by request kind: the extraction or the receipt match. */
-export function fakeClaude(handlers: { extract?: Responder; choose?: Responder }) {
+export function fakeClaude(handlers: { extract?: Responder; choose?: Responder; photos?: Responder; documents?: Responder }) {
   const calls: { kind: string; params: Anthropic.Beta.MessageCreateParamsNonStreaming }[] = [];
   const client = {
     beta: {
       messages: {
         create: async (params: Anthropic.Beta.MessageCreateParamsNonStreaming) => {
           const system = String(params.system ?? "");
-          const kind = system.includes("decide whether a message is such a request") ? "extract" : system.includes("match company expenses") ? "choose" : "other";
+          const kind = system.includes("decide whether a message is such a request") ? "extract" : system.includes("match company expenses") ? "choose" : system.includes("find receipts for company bookkeeping") ? "photos" : system.includes("files a person saved for company bookkeeping") ? "documents" : "other";
           calls.push({ kind, params });
-          const h = kind === "extract" ? handlers.extract : kind === "choose" ? handlers.choose : undefined;
+          const h = kind === "extract" ? handlers.extract : kind === "choose" ? handlers.choose : kind === "photos" ? handlers.photos : kind === "documents" ? handlers.documents : undefined;
           if (!h) throw new Error(`no fake answer for ${kind}`);
           const answer = h(params);
           if (answer instanceof Error) {

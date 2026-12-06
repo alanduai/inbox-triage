@@ -84,6 +84,22 @@ export const ExpensesConfigSchema = z.object({
       openai: z.array(Url).optional(),
     })
     .prefault({}),
+  // Receipts that exist only as photos (restaurant slips, taxis), from the Apple Photos library.
+  photos: z
+    .object({
+      enabled: z.boolean().default(false),
+      // First search: from this many days before the charge date ...
+      daysBefore: z.number().int().min(0).max(3).default(1),
+      // ... to this many days after it.
+      daysAfter: z.number().int().min(0).max(7).default(2),
+      // A wider search, up to this many days after the charge, runs only when you allow it.
+      wideDaysAfter: z.number().int().min(3).max(31).default(14),
+      // Photos checked per charge at most; a busy day beyond this is left for you to check.
+      maxPerSearch: z.number().int().min(5).max(300).default(80),
+      // Photos are shrunk to this many pixels on their long side before Claude sees them.
+      maxPixels: z.number().int().min(800).max(3000).default(1600),
+    })
+    .prefault({}),
   notify: z
     .object({
       // A Notification Center message on the Mac mini when a run ends.

@@ -220,7 +220,8 @@ export class BrowserPortalFetcher implements PortalFetcher {
     private readonly cfg: LoadedConfig,
     private readonly browser: BrowserLike,
     private readonly create: CreateMessage,
-    private readonly opts: { maxSteps: number; portals?: Partial<Record<string, PortalDef>>; startUrls?: Partial<Record<string, string[]>> } = { maxSteps: 30 },
+    // screenshotsDir: where a screenshot of the page goes when a portal stops at a sign-in or check page.
+    private readonly opts: { maxSteps: number; portals?: Partial<Record<string, PortalDef>>; startUrls?: Partial<Record<string, string[]>>; screenshotsDir?: string } = { maxSteps: 30 },
   ) {}
 
   private portal(id: string): PortalDef {
@@ -232,7 +233,8 @@ export class BrowserPortalFetcher implements PortalFetcher {
   async fetch(task: PortalTask): Promise<PortalResult> {
     const portal = this.portal(task.portal);
     const result: PortalResult = { status: "not_found", files: [], url: "", invoiceNumber: "", invoiceDate: "", amount: null, currency: "", note: "", steps: 0 };
-    if (this.loginRequired.has(portal.id)) return { ...result, status: "login_required", note: `${portal.name} needs you to sign in again.` };
+    // Already stopped earlier in this run: the first line for this portal says where and why.
+    if (this.loginRequired.has(portal.id)) return { ...result, status: "login_required", note: "" };
     const startUrls = this.opts.startUrls?.[portal.id] ?? portal.startUrls;
     const context = await this.browser.context();
     const page = await context.newPage();
@@ -322,15 +324,37 @@ export class BrowserPortalFetcher implements PortalFetcher {
       return notes.join("; ");
     };
     const signedOut = () => isSignInUrl(portal, live().url());
+    // What the portal showed when it stopped: the page address (without its query, which can hold
+    // tokens), its title and a screenshot, so you can see why instead of guessing.
+    const stoppedAt = async (what: string): Promise<PortalResult> => {
+      this.loginRequired.add(portal.id);
+      let where = live().url();
+      try {
+        const u = new URL(where);
+        where = `${u.origin}${u.pathname}`;
+      } catch {
+        // Keep it as it is.
+      }
+      const title = (await live().title().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 80);
+      let shot = "";
+      if (this.opts.screenshotsDir) {
+        try {
+          fs.mkdirSync(this.opts.screenshotsDir, { recursive: true, mode: 0o700 });
+          shot = path.join(this.opts.screenshotsDir, `${task.runId}-${portal.id}.png`);
+          await live().screenshot({ path: shot, timeout: 10_000 });
+        } catch {
+          shot = "";
+        }
+      }
+      const note = `${portal.name} ${what} (${where}${title ? `, "${title}"` : ""}).${shot ? ` Screenshot: ${shot}` : ""}`;
+      return { ...result, status: "login_required", url: where, note };
+    };
 
     try {
       const first = startUrls[0];
       if (!first || !checkUrl(portal, first).ok) throw new Error(`No usable start page for ${portal.name}`);
       await page.goto(first, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
-      if (signedOut()) {
-        this.loginRequired.add(portal.id);
-        return { ...result, status: "login_required", url: current.url(), note: `${portal.name} showed its sign-in page.` };
-      }
+      if (signedOut()) return await stoppedAt("showed its sign-in page");
       const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: `${taskPrompt(task, startUrls)}\n\n${formatSnapshot(await take())}` }];
 
       for (let step = 0; step < this.opts.maxSteps; step++) {
@@ -363,7 +387,11 @@ export class BrowserPortalFetcher implements PortalFetcher {
           try {
             if (use.name === "finish") {
               finished = this.finishResult(result, input, staged, current.url());
-              if (finished.status === "login_required") this.loginRequired.add(portal.id);
+              if (finished.status === "login_required") {
+                const said = finished.note;
+                finished = await stoppedAt("asked to sign in or verify");
+                if (said) finished.note = `${finished.note} Claude saw: ${said}`;
+              }
               out = "ok";
             } else {
               const before = blocked.length;
@@ -373,10 +401,7 @@ export class BrowserPortalFetcher implements PortalFetcher {
                 if (live().url().startsWith("chrome-error:")) await live().goBack({ waitUntil: "domcontentloaded", timeout: 10_000 }).catch(() => undefined);
                 out = `Blocked: that tried to open ${blocked.slice(before).join("; ")}. Nothing was changed. The browser is back on the previous page.\n\n${formatSnapshot(await take())}`;
               }
-              if (signedOut()) {
-                this.loginRequired.add(portal.id);
-                finished = { ...result, status: "login_required", url: current.url(), note: `${portal.name} showed its sign-in page.` };
-              }
+              if (signedOut()) finished = await stoppedAt("showed its sign-in page");
             }
           } catch (err) {
             isError = true;

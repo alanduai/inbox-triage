@@ -8,6 +8,7 @@ import { RunStore } from "../src/expenses/runs.js";
 import type { Notice } from "../src/expenses/notify.js";
 import type { PortalFetcher, PortalResult, PortalTask, Renderer } from "../src/expenses/types.js";
 import { decodeWords, expensesConfig, fakeClaude, FakeMailbox, parseMime, PDF, userText } from "./expenses-helpers.js";
+import { tempDir } from "./helpers.js";
 
 const NOW = Date.UTC(2026, 10, 2, 9, 0);
 const IVANA = "Ivana Nikolić <ivana@racunovodstvo.example>";
@@ -366,4 +367,215 @@ test("the month folder follows the pattern in config, for example Croatian month
   const run = await h.agent().run("dashboard");
   assert.equal(run.folder, path.join(h.cfg.expenses!.receiptsDir, "2026", "10 Listopad"));
   assert.equal(fs.readdirSync(run.folder).length, 6);
+});
+
+test("a request covering two months files each receipt in the month of its charge, and the numbering does not depend on her order", async () => {
+  const mixed = {
+    is_receipt_request: true,
+    period: "2026-11",
+    // Listed newest first, as Ivana sometimes does.
+    expenses: [
+      { vendor: "NOTION LABS", description: "", date: "2026-11-05", amount: "10.00", currency: "USD", source_text: "05.11. NOTION" },
+      { vendor: "GRANOLA.AI", description: "", date: "2026-10-03", amount: "14.00", currency: "USD", source_text: "03.10. GRANOLA" },
+    ],
+    other_requests: "",
+  };
+  const answers: Record<string, unknown>[] = [mixed, { ...mixed, expenses: [...mixed.expenses].reverse() }];
+  const h = harness({ extract: () => answers.shift() ?? new Error("no more") });
+  h.mailbox.addMail({ from: IVANA, subject: "Računi / Listopad i Studeni", text: "Fale Granola (listopad) i Notion (studeni).", at: NOW - 60_000 });
+  h.mailbox.addMail({ from: "Granola <billing@granola.ai>", subject: "Your Granola receipt", text: "Amount paid $14.00", at: Date.UTC(2026, 9, 3, 9), attachments: [{ filename: "Invoice-GR.pdf", data: PDF("g") }] });
+  h.mailbox.addMail({ from: "Notion <billing@mail.notion.so>", subject: "Your receipt from Notion Labs, Inc.", text: "Amount paid $10.00", at: Date.UTC(2026, 10, 5, 6), attachments: [{ filename: "Invoice-NO.pdf", data: PDF("n") }] });
+  const run = await h.agent().run("dashboard");
+
+  const root = h.cfg.expenses!.receiptsDir;
+  assert.deepEqual(run.lines.map((l) => l.vendor), ["GRANOLA.AI", "NOTION LABS"], "sorted by charge date");
+  assert.deepEqual(fs.readdirSync(path.join(root, "2026", "10 October")), ["01 2026-10-03 Granola 14.00 USD.pdf"]);
+  assert.deepEqual(fs.readdirSync(path.join(root, "2026", "11 November")), ["02 2026-11-05 Notion 10.00 USD.pdf"]);
+  assert.deepEqual(run.folders, [path.join(root, "2026", "10 October"), path.join(root, "2026", "11 November")]);
+  assert.ok(run.steps.some((s) => s.text === "Receipts filed in: 2026/10 October, 2026/11 November."));
+
+  // The same list read in the other order next time: same numbers, same files, nothing removed.
+  const again = await h.agent().run("dashboard");
+  assert.deepEqual(again.lines.map((l) => l.n + " " + l.vendor), ["1 GRANOLA.AI", "2 NOTION LABS"]);
+  assert.ok(!again.steps.some((s) => /Removed/.test(s.text)));
+  assert.equal(fs.readdirSync(path.join(root, "2026", "10 October")).length, 1);
+});
+
+test("files you add yourself go into the month folder and the draft, and a later run keeps them", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  addMonth(h);
+  const first = await h.agent().run("dashboard");
+  const amazon = first.lines.find((l) => l.vendorId === "amazon")!;
+  assert.equal(amazon.status, "not_found");
+  const downloads = path.join(path.dirname(h.cfg.expenses!.receiptsDir), "Downloads");
+  fs.mkdirSync(downloads, { recursive: true });
+  fs.writeFileSync(path.join(downloads, "Invoice-AMZ-1.pdf"), PDF("amazon invoice"));
+  fs.writeFileSync(path.join(downloads, "Receipt-AMZ-1.pdf"), PDF("amazon receipt"));
+  fs.writeFileSync(path.join(downloads, "notes.txt"), "not a receipt");
+
+  const agent = h.agent();
+  await assert.rejects(() => agent.addFiles(h.runs.get(first.id)!, amazon.n, [path.join(downloads, "notes.txt")]), /not a PDF or a picture/);
+  await assert.rejects(() => agent.addFiles(h.runs.get(first.id)!, 99, [path.join(downloads, "Invoice-AMZ-1.pdf")]), /No line 99/);
+  const added = await agent.addFiles(h.runs.get(first.id)!, amazon.n, [path.join(downloads, "Invoice-AMZ-1.pdf"), path.join(downloads, "Receipt-AMZ-1.pdf")]);
+  const line = added.lines.find((l) => l.n === amazon.n)!;
+  assert.equal(line.status, "found_manual");
+  assert.deepEqual(line.files.map((f) => f.filename), ["06 2026-10-23 Amazon 45.99 EUR.pdf", "06 2026-10-23 Amazon 45.99 EUR - Receipt-AMZ-1.pdf"]);
+  assert.ok(fs.existsSync(path.join(h.folder, "06 2026-10-23 Amazon 45.99 EUR.pdf")));
+  const mime = parseMime(h.mailbox.drafts.get(added.draft!.id)!.raw);
+  assert.ok(mime.files.some((f) => f.filename === "06 2026-10-23 Amazon 45.99 EUR - Receipt-AMZ-1.pdf"));
+  assert.doesNotMatch(mime.text, /račun još nije pronađen:[^]*AMZN/);
+
+  // A later run for the same email keeps your files and does not search for that expense again.
+  const portalsBefore = h.portals.tasks.length;
+  const again = await h.agent().run("dashboard");
+  const kept = again.lines.find((l) => l.vendorId === "amazon")!;
+  assert.equal(kept.status, "found_manual");
+  assert.ok(fs.existsSync(path.join(h.folder, "06 2026-10-23 Amazon 45.99 EUR - Receipt-AMZ-1.pdf")), "not removed as stale");
+  assert.ok(!h.portals.tasks.slice(portalsBefore).some((t) => t.portal === "amazon"));
+  assert.ok(parseMime(h.mailbox.drafts.get(again.draft!.id)!.raw).files.some((f) => f.filename.startsWith("06 ")));
+});
+
+test("a receipt you forwarded to yourself later is found by the receipt's own date and amount", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  addMonth(h);
+  // The Amazon receipt arrived in another mailbox; you forwarded it on 2 December, weeks after the charge.
+  h.mailbox.addMail({ from: "Alan <me@example.com>", to: "Alan <me@example.com>", subject: "Fwd: Ihre Amazon.de Rechnung", text: "---------- Forwarded message ---------\nFrom: Amazon.de <rechnung@amazon.de>\nDate: 23 Oct 2026\nRechnung 45,99 €", at: Date.UTC(2026, 11, 2, 10), attachments: [{ filename: "Rechnung-AMZ.pdf", data: PDF("forwarded amazon") }] });
+  const run = await h.agent().run("dashboard");
+  const amazon = run.lines.find((l) => l.vendorId === "amazon")!;
+  assert.equal(amazon.status, "found_gmail");
+  assert.ok(fs.readFileSync(amazon.files[0]!.path).equals(PDF("forwarded amazon")));
+  assert.ok(h.mailbox.queries.some((q) => /\{from:me@example\.com\} \{subject:fwd subject:fw subject:wg subject:tr\} \{Amazon\}/.test(q)));
+  const choose = h.claude.calls.filter((c) => c.kind === "choose").at(-1)!;
+  assert.match(String(choose.params.system), /judge each by the date and amount printed in the receipt, not the date the email arrived/);
+});
+
+test("your files without numbers are read and each goes to the missing expense with the same total", async () => {
+  const cfg = expensesConfig({ browser: { enabled: false } });
+  const mailbox = new FakeMailbox();
+  mailbox.addMail({ from: IVANA, subject: "Računi", text: "Fale Amazon narudžbe.", at: NOW - 60_000 });
+  const list = {
+    is_receipt_request: true,
+    period: "2026-11",
+    expenses: [
+      { vendor: "AMZN Mktp DE", description: "", date: "2026-11-03", amount: "23.90", currency: "EUR", source_text: "a" },
+      { vendor: "AMZN Mktp DE", description: "", date: "2026-11-19", amount: "112.40", currency: "EUR", source_text: "b" },
+      { vendor: "AMAZON.DE", description: "", date: "2026-11-26", amount: "195.42", currency: "EUR", source_text: "c" },
+    ],
+    other_requests: "",
+  };
+  // What is printed on each file, by its name.
+  const printed: Record<string, Record<string, unknown>> = {
+    "Rechnung-1.pdf": { is_receipt: true, merchant: "Amazon EU S.à r.l.", date: "2026-11-03", total: "23.90", currency: "EUR" },
+    "Rechnung-2.pdf": { is_receipt: true, merchant: "Amazon EU S.à r.l.", date: "2026-11-19", total: "112.40", currency: "EUR" },
+    "Rechnung-2-Teil.pdf": { is_receipt: true, merchant: "Amazon EU S.à r.l.", date: "2026-11-19", total: "112.40", currency: "EUR" },
+    "Gutschrift.pdf": { is_receipt: false, merchant: "", date: "", total: "", currency: "" },
+    "Other.pdf": { is_receipt: true, merchant: "IKEA", date: "2026-11-10", total: "59.00", currency: "EUR" },
+  };
+  const claude = fakeClaude({
+    extract: () => list,
+    choose: () => ({ candidate_id: "", attachments: [], receipt_amount: "", receipt_currency: "", receipt_date: "", invoice_number: "", confidence: "low", reason: "none" }),
+    documents: (params) => {
+      const names = (params.messages[0]!.content as Anthropic.Beta.BetaContentBlockParam[]).flatMap((b) => (b.type === "text" && /^File \d+: /.test(b.text) ? [b.text.replace(/^File \d+: /, "")] : []));
+      return { files: names.map((n, index) => ({ index, ...printed[n] })) };
+    },
+  });
+  const runs = new RunStore(path.join(cfg.dataDirAbs, "expenses", "runs"));
+  const agent = () => new ExpenseAgent({ cfg, mailbox, brain: claudeBrain(claude.client, cfg, "Bea"), portals: null, renderer: null, runs, notify: async () => [], stagingRoot: path.join(cfg.dataDirAbs, "st"), now: () => new Date(NOW) });
+  const run = await agent().run("cli");
+  assert.equal(run.lines.every((l) => l.status === "not_found"), true);
+
+  const downloads = tempDir("downloads-");
+  for (const name of Object.keys(printed)) fs.writeFileSync(path.join(downloads, name), PDF(name));
+  fs.writeFileSync(path.join(downloads, "notes.txt"), "x");
+  const r = await agent().addFilesAuto(runs.get(run.id)!, [...Object.keys(printed), "notes.txt"].map((n) => path.join(downloads, n)));
+
+  assert.deepEqual(r.added.map((a) => [a.n, a.files]), [[1, ["Rechnung-1.pdf"]], [2, ["Rechnung-2.pdf", "Rechnung-2-Teil.pdf"]]]);
+  assert.deepEqual(r.skipped.map((s) => s.file).sort(), ["Gutschrift.pdf", "Other.pdf", "notes.txt"]);
+  assert.match(r.skipped.find((s) => s.file === "Other.pdf")!.why, /no missing expense fits IKEA, 59\.00 EUR, 2026-11-10/);
+  assert.equal(r.run.lines[0]!.status, "found_manual");
+  assert.equal(r.run.lines[2]!.status, "not_found", "the 195.42 order got no file");
+  const mime = parseMime(mailbox.drafts.get(r.run.draft!.id)!.raw);
+  assert.equal(mime.files.length, 3);
+  assert.match(mime.text, /- AMAZON\.DE – 195,42 EUR, 26\.11\.2026\./);
+});
+
+test("an Uber receipt in Trash, or re-sent weeks later, is found by the trip date and total printed in it", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  h.mailbox.addMail({ from: IVANA, subject: "Računi", text: "Fali Uber 41,07 EUR od 26.11.", at: NOW - 60_000 });
+  const uberList = { ...EXTRACTED, period: "2026-11", expenses: [{ vendor: "Uber", description: "", date: "2026-11-26", amount: "41.07", currency: "EUR", source_text: "26.11. UBER 41,07 EUR" }] };
+  // Like Claude, judges by the trip shown in the email, whatever its subject.
+  const pickTrip = (params: Anthropic.Beta.MessageCreateParamsNonStreaming) => {
+    const id = userText(params).match(/<email id="([^"]+)"[^\n]*\n[^<]*€41\.07/)?.[1] ?? "";
+    return { candidate_id: id, attachments: [], receipt_amount: "41.07", receipt_currency: "EUR", receipt_date: "2026-11-25", invoice_number: "", confidence: "high", reason: "Trip on 25 Nov for €41.07." };
+  };
+  const claude = fakeClaude({ extract: () => uberList, choose: pickTrip });
+  // The original was deleted (Trash); the copy you asked Uber to re-send arrived on 6 December.
+  const trashed = h.mailbox.addMail({ from: "Uber Receipts <noreply@uber.com>", subject: "[Personal] Your Wednesday evening trip with Uber", text: "Nov 25, 2026 10:56 PM Total €41.07 receipt", at: Date.UTC(2026, 10, 25, 22, 35), labels: ["TRASH"] });
+  const resent = h.mailbox.addMail({ from: "Uber Receipts <noreply@uber.com>", subject: "[Personal] Your Wednesday evening trip with Uber", text: "Nov 25, 2026 10:56 PM Total €41.07 receipt", at: Date.UTC(2026, 11, 6, 22, 38) });
+  const agent = new ExpenseAgent({ cfg: h.cfg, mailbox: h.mailbox, brain: claudeBrain(claude.client, h.cfg, "Bea"), portals: null, renderer: h.renderer, runs: h.runs, notify: async () => [], stagingRoot: path.join(h.cfg.dataDirAbs, "st"), now: () => new Date(Date.UTC(2026, 11, 7, 9)) });
+  const run = await agent.run("cli");
+  const uber = run.lines[0]!;
+  assert.equal(uber.status, "found_gmail");
+  assert.ok(uber.source?.kind === "gmail" && [trashed.id, resent.id].includes(uber.source.messageId));
+  const offered = userText(claude.calls.find((c) => c.kind === "choose")!.params);
+  assert.ok(offered.includes(trashed.id) && offered.includes(resent.id), "both the trashed original and the late copy are offered");
+  assert.ok(h.mailbox.queries.every((q) => !q.includes("{Uber") || q.includes("-in:spam")), "spam is never searched");
+});
+
+test("files you attach for context go into the draft and its text, and a later run keeps them", async () => {
+  const h = harness({ outcomes: { claude: "found", amazon: "not_found" } });
+  addMonth(h);
+  const first = await h.agent().run("dashboard");
+  const dir = tempDir("extra-");
+  fs.writeFileSync(path.join(dir, "Amazon-Gutschrift.pdf"), PDF("credit note"));
+  const withExtra = await h.agent().addExtras(h.runs.get(first.id)!, [path.join(dir, "Amazon-Gutschrift.pdf")]);
+  assert.deepEqual(withExtra.extras!.map((e) => e.filename), ["00 Dodatno - Amazon-Gutschrift.pdf"]);
+  assert.ok(fs.existsSync(path.join(h.cfg.expenses!.receiptsDir, "2026", "10 October", "00 Dodatno - Amazon-Gutschrift.pdf")));
+  const mime = parseMime(h.mailbox.drafts.get(withExtra.draft!.id)!.raw);
+  assert.ok(mime.files.some((f) => f.filename === "00 Dodatno - Amazon-Gutschrift.pdf"));
+  assert.match(mime.text, /U prilogu su i dodatni dokumenti:\r\n\r\n- 00 Dodatno - Amazon-Gutschrift\.pdf\r\n\r\nLijep pozdrav/);
+  await assert.rejects(() => h.agent().addExtras(h.runs.get(first.id)!, [path.join(dir, "missing.pdf")]), /not a PDF or a picture, or does not exist/);
+
+  const again = await h.agent().run("dashboard");
+  assert.deepEqual(again.extras!.map((e) => e.filename), ["00 Dodatno - Amazon-Gutschrift.pdf"]);
+  assert.ok(fs.existsSync(again.extras![0]!.path), "not removed as stale");
+  assert.ok(parseMime(h.mailbox.drafts.get(again.draft!.id)!.raw).files.some((f) => f.filename.startsWith("00 Dodatno")));
+});
+
+test("invoices in dollars go to the right month even when the bank shows one charge in euros", async () => {
+  const cfg = expensesConfig({ browser: { enabled: false } });
+  const mailbox = new FakeMailbox();
+  mailbox.addMail({ from: IVANA, subject: "Računi", text: "Fali OpenAI.", at: NOW - 60_000 });
+  const list = {
+    is_receipt_request: true,
+    period: "2026-11",
+    expenses: [
+      { vendor: "OpenAi", description: "", date: "2026-10-12", amount: "90.32", currency: "EUR", source_text: "12.10. OPENAI 90,32 EUR" },
+      { vendor: "Openai", description: "", date: "2026-11-12", amount: "100.00", currency: "USD", source_text: "12.11. OPENAI 100 USD" },
+    ],
+    other_requests: "",
+  };
+  const printed: Record<string, Record<string, unknown>> = {
+    "Invoice-OCT.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-10-12", total: "100.00", currency: "USD" },
+    "Receipt-OCT.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-10-12", total: "100.00", currency: "USD" },
+    "Invoice-NOV.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-11-12", total: "100.00", currency: "USD" },
+    "Receipt-NOV.pdf": { is_receipt: true, merchant: "OpenAI, LLC", date: "2026-11-12", total: "100.00", currency: "USD" },
+  };
+  const claude = fakeClaude({
+    extract: () => list,
+    choose: () => ({ candidate_id: "", attachments: [], receipt_amount: "", receipt_currency: "", receipt_date: "", invoice_number: "", confidence: "low", reason: "none" }),
+    documents: (params) => {
+      const names = (params.messages[0]!.content as Anthropic.Beta.BetaContentBlockParam[]).flatMap((b) => (b.type === "text" && /^File \d+: /.test(b.text) ? [b.text.replace(/^File \d+: /, "")] : []));
+      return { files: names.map((n, index) => ({ index, ...printed[n] })) };
+    },
+  });
+  const runs = new RunStore(path.join(cfg.dataDirAbs, "expenses", "runs"));
+  const agent = () => new ExpenseAgent({ cfg, mailbox, brain: claudeBrain(claude.client, cfg, "Bea"), portals: null, renderer: null, runs, notify: async () => [], stagingRoot: path.join(cfg.dataDirAbs, "st"), now: () => new Date(NOW) });
+  const run = await agent().run("cli");
+  const downloads = tempDir("dl-");
+  for (const name of Object.keys(printed)) fs.writeFileSync(path.join(downloads, name), PDF(name));
+  const r = await agent().addFilesAuto(runs.get(run.id)!, Object.keys(printed).map((n) => path.join(downloads, n)));
+  assert.deepEqual(r.added.map((a) => [a.n, a.files.sort()]), [[1, ["Invoice-OCT.pdf", "Receipt-OCT.pdf"]], [2, ["Invoice-NOV.pdf", "Receipt-NOV.pdf"]]]);
+  assert.deepEqual(r.skipped, []);
+  assert.equal(path.basename(path.dirname(r.run.lines[0]!.files[0]!.path)), "10 October");
 });

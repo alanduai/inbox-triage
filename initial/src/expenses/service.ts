@@ -9,6 +9,7 @@ import { claudeBrain, ExpenseAgent, expensesConfig, type AgentDeps } from "./age
 import { ExpenseMailbox } from "./gmail.js";
 import { systemNotifier } from "./notify.js";
 import { anthropicCreate, BrowserPortalFetcher, PlaywrightBrowser } from "./portals/browser.js";
+import { ApplePhotos } from "./photos.js";
 import { PdfRenderer } from "./render.js";
 import { monthFolder } from "./receipts.js";
 import { RunStore } from "./runs.js";
@@ -87,7 +88,7 @@ export function realAgent(cfg: LoadedConfig): ExpenseAgent {
         cfg,
         new PlaywrightBrowser({ profileDir: profileDir(cfg), headless: x.browser.headless, channel: x.browser.channel, executablePath: x.browser.executablePath, renderPdf: (html) => renderer.htmlToPdf(html) }),
         anthropicCreate(client),
-        { maxSteps: x.browser.maxSteps, startUrls: x.portals },
+        { maxSteps: x.browser.maxSteps, startUrls: x.portals, screenshotsDir: dataPath(cfg, path.join("expenses", "screenshots")) },
       )
     : null;
   const deps: AgentDeps = {
@@ -96,6 +97,7 @@ export function realAgent(cfg: LoadedConfig): ExpenseAgent {
     brain: claudeBrain(client, cfg, x.company),
     portals,
     renderer,
+    photos: x.photos.enabled ? new ApplePhotos() : null,
     runs: new RunStore(runsDir(cfg)),
     notify: systemNotifier(x.notify, (m) => log(m)),
     stagingRoot: dataPath(cfg, path.join("expenses", "staging")),
@@ -128,7 +130,7 @@ export function setupChecks(cfg: LoadedConfig): SetupCheck[] {
   const hasToken = fs.existsSync(dataPath(cfg, x.gmail.tokenFile));
   checks.push(
     !hasToken
-      ? { name: "Gmail drafts", level: "fail", detail: "Not signed in yet. On the Mac mini run: npm run expenses -- auth" }
+      ? { name: "Gmail drafts", level: "fail", detail: "Not signed in yet. On this Mac run: npm run expenses -- auth" }
       : EXPENSES_GMAIL_SCOPES.every((s) => scopes.includes(s))
         ? { name: "Gmail drafts", level: "ok", detail: `Can read mail and save drafts for ${x.gmail.account ?? cfg.gmail.account}. It never sends.` }
         : { name: "Gmail drafts", level: "fail", detail: "The token cannot save drafts. Run: npm run expenses -- auth" },
@@ -154,9 +156,14 @@ export function setupChecks(cfg: LoadedConfig): SetupCheck[] {
         ? { name: "Amazon.de, Claude, OpenAI", level: "fail", detail: "Playwright is not installed. Run: npm ci && npx playwright install chromium" }
         : fs.existsSync(profile)
           ? { name: "Amazon.de, Claude, OpenAI", level: "ok", detail: "Browser profile ready. If a portal asks to sign in again: npm run expenses -- login <amazon|claude|openai>" }
-          : { name: "Amazon.de, Claude, OpenAI", level: "warn", detail: "Not signed in yet. On the Mac mini run: npm run expenses -- login amazon (then claude, openai)" },
+          : { name: "Amazon.de, Claude, OpenAI", level: "warn", detail: "Not signed in yet. On this Mac run: npm run expenses -- login amazon (then claude, openai)" },
     );
   }
+  checks.push(
+    x.photos.enabled
+      ? { name: "Photos", level: process.platform === "darwin" ? "ok" : "warn", detail: `Receipts missing elsewhere are looked for in Apple Photos, from ${x.photos.daysBefore} day before to ${x.photos.daysAfter} days after the charge; up to ${x.photos.wideDaysAfter} days only with your OK. Test it: npm run expenses -- photos <YYYY-MM-DD>` }
+      : { name: "Photos", level: "ok", detail: "Off. Set expenses.photos.enabled to true to look for receipt photos in Apple Photos." },
+  );
   checks.push({
     name: "Notification",
     level: "ok",
@@ -215,6 +222,50 @@ export class ExpenseService {
   setInclude(runId: string, n: number, include: boolean): ExpenseRun {
     const run = this.idle(runId);
     return this.factoryOrThrow().setInclude(run, n, include);
+  }
+
+  /** Your own files for one expense, from the command line. */
+  async addFiles(runId: string, n: number, files: string[]): Promise<ExpenseRun> {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().addFiles(run, n, files);
+    } finally {
+      releaseLock(this.cfg);
+    }
+  }
+
+  /** Files for context, attached to the draft without an expense. */
+  async addExtras(runId: string, files: string[]): Promise<ExpenseRun> {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().addExtras(run, files);
+    } finally {
+      releaseLock(this.cfg);
+    }
+  }
+
+  /** Your files without numbers: each goes to the missing expense with the same total. */
+  async addFilesAuto(runId: string, files: string[]) {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().addFilesAuto(run, files);
+    } finally {
+      releaseLock(this.cfg);
+    }
+  }
+
+  /** The wider photo search, which you allow from the dashboard or the command line. */
+  async widePhotos(runId: string): Promise<ExpenseRun> {
+    const run = this.idle(runId);
+    if (!takeLock(this.cfg)) throw new Busy("A run is in progress in another process.");
+    try {
+      return await this.factoryOrThrow().widePhotoSearch(run);
+    } finally {
+      releaseLock(this.cfg);
+    }
   }
 
   async redraft(runId: string): Promise<ExpenseRun> {

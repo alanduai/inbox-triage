@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { amountsIn, formatHr, normalizeCurrency, parseAmount } from "../src/expenses/money.js";
-import { adHocVendor, DEFAULT_VENDORS, resolveVendor, vendorList } from "../src/expenses/vendors.js";
+import { adHocVendor, DEFAULT_VENDORS, distinctiveWords, resolveVendor, vendorList } from "../src/expenses/vendors.js";
 import { receiptQueries, scoreCandidate, searchWindow } from "../src/expenses/search.js";
 import { EXTRACTION_JSON_SCHEMA, extractionContent, finalizeExtraction, looksLikeRequest, previousMonth, type ModelExtraction } from "../src/expenses/extract.js";
 import { CHOICE_JSON_SCHEMA, finalizeChoice, reviewReason } from "../src/expenses/match.js";
-import { buildMime, dateHr, draftBody, encodeHeader, periodHr, replySubject } from "../src/expenses/draft.js";
+import { buildMime, dateHr, draftBody, encodeHeader, periodHr, periodsHr, replySubject } from "../src/expenses/draft.js";
 import { checkUrl, isSignInUrl, PORTALS, riskyLabel } from "../src/expenses/portals/guard.js";
 import { emailAsHtml, monthFolder, receiptFileName, removeStale, saveReceipt } from "../src/expenses/receipts.js";
 import { RunStore, newRunId } from "../src/expenses/runs.js";
@@ -69,6 +69,20 @@ test("vendors are recognised from Ivana's wording and bank statement lines", () 
   assert.equal(adHocVendor("Hetzner Online").id, "other-hetzner-online");
   const custom = vendorList([{ id: "notion", name: "Notion (team)", aliases: ["notion"], senders: ["@x.example"], keywords: [] }]);
   assert.equal(custom.find((x) => x.id === "notion")?.name, "Notion (team)", "a config entry replaces the built-in one");
+});
+
+test("an unfamiliar vendor is searched by its distinctive words, not Ivana's exact wording", () => {
+  assert.deepEqual(distinctiveWords("Sp Tesmart Gmbh"), ["tesmart"]);
+  assert.deepEqual(distinctiveWords("Weworkde"), ["weworkde", "wework"]);
+  assert.deepEqual(distinctiveWords("Hbr*subscription"), ["hbr"]);
+  assert.deepEqual(distinctiveWords("Molino La Praille"), ["molino", "praille"]);
+  assert.deepEqual(distinctiveWords("Elevenlabs.io"), ["elevenlabs"]);
+  assert.deepEqual(adHocVendor("Sp Tesmart Gmbh").keywords, ["tesmart"]);
+  assert.deepEqual(adHocVendor("GmbH").keywords, ["GmbH"], "nothing distinctive: the name as written");
+  assert.equal(resolveVendor("Superhuman Mail", DEFAULT_VENDORS)?.id, "superhuman");
+  const w = searchWindow({ vendor: "Sp Tesmart Gmbh", description: "", date: "2026-10-20", amount: 99, currency: "EUR", sourceText: "" }, "2026-10", 7, "Europe/Zagreb");
+  const [byName] = receiptQueries(adHocVendor("Sp Tesmart Gmbh"), w, ["ivana@in-consulting.hr"]);
+  assert.match(byName!, /\{tesmart\} \{receipt/);
 });
 
 // ---------- Gmail search ----------
@@ -175,6 +189,9 @@ function line(o: Partial<ExpenseLine>): ExpenseLine {
 test("the Croatian reply lists what is attached and what is missing", () => {
   assert.equal(periodHr("2026-10"), "listopada 2026.");
   assert.equal(dateHr("2026-10-05"), "05.10.2026.");
+  assert.equal(periodsHr("2026-11", [{ date: "2026-10-12" }, { date: "2026-11-25" }, { date: "" }]), "listopada i studenoga 2026.");
+  assert.equal(periodsHr("2026-11", [{ date: "2026-11-02" }]), "studenoga 2026.");
+  assert.equal(periodsHr("2027-01", [{ date: "2026-12-30" }]), "prosinca 2026. i siječnja 2027.");
   const body = draftBody({
     greeting: "Pozdrav Ivana,",
     period: "2026-10",

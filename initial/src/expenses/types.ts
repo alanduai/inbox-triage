@@ -4,7 +4,8 @@ import type { PortalId } from "./config.js";
 
 /** The Gmail calls the agent needs: the read-only ones of phase 1, plus drafts. */
 export interface MailboxApi {
-  listIds(query: string, maxPages?: number): Promise<{ ids: string[]; truncated: boolean }>;
+  // includeSpamTrash also searches Trash (and spam, which receipt searches exclude with -in:spam).
+  listIds(query: string, maxPages?: number, includeSpamTrash?: boolean): Promise<{ ids: string[]; truncated: boolean }>;
   message(id: string): Promise<ParsedMessage>;
   threadMeta(id: string): Promise<ThreadMeta[]>;
   attachment(messageId: string, ref: AttachmentRef): Promise<Buffer>;
@@ -82,7 +83,7 @@ export interface Renderer {
   close(): Promise<void>;
 }
 
-export const LINE_STATUSES = ["pending", "found_gmail", "found_portal", "needs_review", "not_found", "login_required", "error"] as const;
+export const LINE_STATUSES = ["pending", "found_gmail", "found_portal", "found_photo", "found_manual", "needs_review", "not_found", "login_required", "error"] as const;
 export type LineStatus = (typeof LINE_STATUSES)[number];
 
 export interface SavedFile {
@@ -103,10 +104,14 @@ export interface ExpenseLine extends Expense {
   source:
     | { kind: "gmail"; messageId: string; subject: string; from: string; date: string; link: string }
     | { kind: "portal"; portal: PortalId; url: string }
+    | { kind: "photo"; id?: string; filename: string; date: string }
+    | { kind: "manual"; files: string[] }
     | null;
   receipt: { amount: number | null; currency: string; date: string; invoiceNumber: string } | null;
   files: SavedFile[];
   note: string;
+  // Photos: "narrow" when the first search found nothing and a wider one can be allowed; "wide" once it ran.
+  photoSearch?: "narrow" | "wide";
 }
 
 export const RUN_STATUSES = ["running", "completed", "completed_with_gaps", "no_request", "failed"] as const;
@@ -142,6 +147,8 @@ export interface ExpenseRun {
   } | null;
   lines: ExpenseLine[];
   folder: string;
+  // Every month folder this run filed receipts in: each receipt goes to the month of its charge.
+  folders?: string[];
   draft: {
     id: string;
     messageId: string;
@@ -153,6 +160,13 @@ export interface ExpenseRun {
   } | null;
   // You changed which receipts go in after the draft was saved; "Update draft" rewrites it.
   draftOutdated: boolean;
+  // Files you attached for context (not receipts of an expense on her list), sent with the draft.
+  extras?: SavedFile[];
+  // Receipts read on photos in this run, so a photo read while searching for one expense can still
+  // match another without being sent to Claude again.
+  photoReadings?: { id: string; filename: string; date: string; merchant: string; receiptDate: string; total: number | null; currency: string }[];
+  // Photos already shown to Claude in this run, so a wider search never sends them again.
+  photosChecked?: string[];
   steps: RunStep[];
   error: string;
   summary: string;

@@ -32,6 +32,15 @@ const HELP = `inbox-triage <command>
   expenses login <portal>   sign in to amazon, claude or openai in the agent's own browser profile
   expenses run              run the monthly reconciliation once (also on the dashboard, /expenses)
   expenses status           show the setup checks and the latest run
+  expenses lines            list the latest run's expenses with their numbers and status
+  expenses add <n> <files>  attach your own receipt files to expense number n of the latest run
+  expenses add-files <files> | --latest <count> <folder>
+                            let the agent read your files and match each to a missing expense by its total
+  expenses include <n>      put a receipt you checked (e.g. "possible receipt, needs your review") into the draft
+  expenses attach-extra <files>
+                            attach files for context to the draft, without an expense (listed separately)
+  expenses photos <date>    list the photos Apple Photos has around a date (YYYY-MM-DD), to test access
+  expenses photos-wide      allow the two-week photo search for the latest run's missing receipts
 `;
 
 function openStore(cfg: LoadedConfig): Store {
@@ -138,6 +147,126 @@ async function expensesCommand(args: string[]): Promise<number> {
       const run = await started.done;
       for (const s of run.steps) console.log(`${s.level === "info" ? " " : s.level === "warn" ? "!" : "✗"} ${s.text}`);
       return run.status === "failed" ? 1 : 0;
+    }
+    case "photos": {
+      if (!arg || !/^\d{4}-\d{2}-\d{2}$/.test(arg)) {
+        console.log("Which day? npm run expenses -- photos 2026-11-26");
+        return 1;
+      }
+      const { ApplePhotos, photoWindow } = await import("./expenses/photos.js");
+      const w = photoWindow(arg, x.photos.daysBefore, x.photos.daysAfter, cfg.tz);
+      const refs = await new ApplePhotos().list(w.from, w.to);
+      console.log(`${refs.length} photos from ${w.from.toISOString().slice(0, 10)} to ${w.to.toISOString().slice(0, 10)} (nothing is sent anywhere by this check):`);
+      for (const r of refs.slice(0, 50)) console.log(`  ${r.date.toISOString().slice(0, 16).replace("T", " ")}  ${r.filename}`);
+      if (refs.length > 50) console.log(`  … and ${refs.length - 50} more`);
+      return 0;
+    }
+    case "lines": {
+      const last = new ExpenseService(cfg).runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      console.log(`Run ${last.id} (${last.period ? monthName(last.period) : "no month"}):`);
+      for (const l of last.lines) {
+        const amount = l.amount === null ? "" : ` ${l.amount.toFixed(2)} ${l.currency}`;
+        console.log(`${String(l.n).padStart(3)}. ${l.date || "          "}  ${l.vendor}${amount}  [${l.status}${l.files.length ? `, ${l.files.length} file${l.files.length === 1 ? "" : "s"}` : ""}]`);
+      }
+      return 0;
+    }
+    case "add": {
+      const n = Number(arg);
+      const files = args.slice(2);
+      if (!Number.isInteger(n) || !files.length) {
+        console.log("Usage: npm run expenses -- add <number> <file> [more files]   (numbers from: npm run expenses -- lines)");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      const run = await svc.addFiles(last.id, n, files.map((f) => path.resolve(f)));
+      const line = run.lines.find((l) => l.n === n)!;
+      console.log(`${line.n}. ${line.vendor}: ${line.files.map((f) => f.filename).join(", ")} saved in ${path.dirname(line.files[0]!.path)}.`);
+      console.log(run.draft ? `The draft to Ivana now has ${run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "add-files": {
+      let files = args.slice(1);
+      if (files[0] === "--latest") {
+        const { latestFiles } = await import("./expenses/files.js");
+        const count = Number(files[1]);
+        if (!Number.isInteger(count) || count < 1 || !files[2]) {
+          console.log("Usage: npm run expenses -- add-files --latest 6 ~/Downloads");
+          return 1;
+        }
+        files = latestFiles(path.resolve(files[2]), count);
+      }
+      if (!files.length) {
+        console.log("Usage: npm run expenses -- add-files <file> [more files]   or   add-files --latest 6 ~/Downloads");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      console.log(`Reading ${files.length} file${files.length === 1 ? "" : "s"}: ${files.map((f) => path.basename(f)).join(", ")}`);
+      const r = await svc.addFilesAuto(last.id, files.map((f) => path.resolve(f)));
+      for (const a of r.added) console.log(`  ${a.n}. ${a.vendor}: ${a.files.join(", ")}`);
+      for (const s of r.skipped) console.log(`! left out ${s.file}: ${s.why}`);
+      console.log(r.run.draft ? `The draft to Ivana now has ${r.run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "include": {
+      const n = Number(arg);
+      if (!Number.isInteger(n)) {
+        console.log("Usage: npm run expenses -- include <number>   (numbers from: npm run expenses -- lines)");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      svc.setInclude(last.id, n, true);
+      const run = await svc.redraft(last.id);
+      const line = run.lines.find((l) => l.n === n)!;
+      console.log(`${line.n}. ${line.vendor}: in the draft (${line.files.map((f) => f.filename).join(", ")}).`);
+      console.log(run.draft ? `The draft to Ivana now has ${run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "attach-extra": {
+      const files = args.slice(1);
+      if (!files.length) {
+        console.log("Usage: npm run expenses -- attach-extra <file> [more files]");
+        return 1;
+      }
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      const run = await svc.addExtras(last.id, files.map((f) => path.resolve(f)));
+      console.log(`Attached for context: ${(run.extras ?? []).map((e) => e.filename).join(", ")}`);
+      console.log(run.draft ? `The draft to Ivana now has ${run.draft.attached.length} attachments.` : "No draft saved.");
+      return 0;
+    }
+    case "photos-wide": {
+      const svc = new ExpenseService(cfg);
+      const last = svc.runs.list(1)[0];
+      if (!last) {
+        console.log("No runs yet.");
+        return 1;
+      }
+      const run = await svc.widePhotos(last.id);
+      for (const s of run.steps.slice(-run.lines.length - 3)) console.log(`${s.level === "info" ? " " : s.level === "warn" ? "!" : "✗"} ${s.text}`);
+      return 0;
     }
     case "status": {
       for (const c of setupChecks(cfg)) console.log(`${c.level === "ok" ? "✓" : c.level === "warn" ? "!" : "✗"} ${c.name}: ${c.detail}`);

@@ -4,12 +4,15 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { LoadedConfig } from "../config.js";
 import { gmailLink } from "../gmail/links.js";
 import type { ParsedMessage } from "../gmail/parse.js";
+import { safeFileName as safeName } from "../util/files.js";
 import { log } from "../util/time.js";
 import type { ExpensesConfig } from "./config.js";
 import { buildMime, draftBody, mimeTypeFor, replySubject } from "./draft.js";
 import { extractRequest, finalizeExtraction, looksLikeRequest, readableAttachment, type ExtractInput, type ModelExtraction } from "./extract.js";
 import { chooseReceipt, finalizeChoice, reviewReason, type ModelChoice } from "./match.js";
 import type { Notifier } from "./notify.js";
+import { assignDocuments, readableFile, readDocuments, type DocReceipt } from "./files.js";
+import { matchPhoto, photoWindow, readReceipts, type PhotoReceipt, type PhotoRef, type PhotoSource } from "./photos.js";
 import { PORTALS } from "./portals/guard.js";
 import { emailAsHtml, isImage, isPdf, monthFolder, receiptFileName, removeStale, saveReceipt } from "./receipts.js";
 import { newRunId, type RunStore } from "./runs.js";
@@ -21,12 +24,18 @@ import { adHocVendor, resolveVendor, vendorList, type VendorProfile } from "./ve
 export interface Brain {
   extract(input: ExtractInput): Promise<{ result: ModelExtraction; model: string; unread: string[] }>;
   choose(expense: Expense, vendorName: string, candidates: Candidate[]): Promise<ModelChoice>;
+  // Keeps only the photos that show a receipt, with what is printed on them.
+  readPhotos(photos: { ref: PhotoRef; path: string }[]): Promise<PhotoReceipt[]>;
+  // Reads seller, date and total from files you hand over (PDFs, pictures).
+  readDocuments(files: string[]): Promise<DocReceipt[]>;
 }
 
 export function claudeBrain(client: Anthropic, cfg: LoadedConfig, company: string): Brain {
   return {
     extract: (input) => extractRequest(client, cfg, input),
     choose: (expense, vendorName, candidates) => chooseReceipt(client, cfg, company, expense, vendorName, candidates),
+    readPhotos: (photos) => readReceipts(client, cfg, photos),
+    readDocuments: (files) => readDocuments(client, cfg, files),
   };
 }
 
@@ -36,6 +45,8 @@ export interface AgentDeps {
   brain: Brain;
   portals: PortalFetcher | null;
   renderer: Renderer | null;
+  // The Apple Photos library, for receipts that exist only as photos; null when that is off.
+  photos?: PhotoSource | null;
   runs: RunStore;
   notify: Notifier;
   // Portal downloads wait here until they are filed. Under the private data folder.
@@ -175,7 +186,10 @@ export class ExpenseAgent {
       otherRequests: extraction.otherRequests,
       unreadAttachments: unread,
     };
-    run.lines = extraction.expenses.map((e, i) => {
+    // Sorted by charge date, so each receipt keeps its number (and file name) when a later run reads
+    // Ivana's list in another order.
+    const ordered = [...extraction.expenses].sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999") || a.vendor.localeCompare(b.vendor) || (a.amount ?? 0) - (b.amount ?? 0));
+    run.lines = ordered.map((e, i) => {
       const v = this.vendorFor(e);
       return { ...e, n: i + 1, vendorId: v.id, vendorName: v.name, status: "pending", include: false, source: null, receipt: null, files: [], note: "" };
     });
@@ -184,9 +198,21 @@ export class ExpenseAgent {
     if (unread.length) step(`Not read (check them yourself): ${unread.join(", ")}.`, "warn");
     if (extraction.otherRequests) step(`She also asks: ${extraction.otherRequests}`, "warn");
 
+    // Files you added yourself to an earlier run for the same email stay: those lines are not searched again.
+    const previous = this.d.runs.previousFor(message.id, run.id);
+    for (const line of run.lines) {
+      const mine = previous?.lines.find((p) => p.source?.kind === "manual" && lineKey(p) === lineKey(line));
+      if (mine && mine.files.every((f) => fs.existsSync(f.path))) Object.assign(line, { status: mine.status, include: mine.include, source: mine.source, files: mine.files, note: mine.note });
+    }
+    const extras = (previous?.extras ?? []).filter((f) => fs.existsSync(f.path));
+    if (extras.length) run.extras = extras;
     const used = new Set<string>();
     const cache = new Map<string, ParsedMessage>();
     for (const line of run.lines) {
+      if (line.status === "found_manual") {
+        step(`${line.n}. ${line.vendor}: ${describe(line)}`);
+        continue;
+      }
       try {
         await this.findInGmail(run, line, used, cache);
       } catch (err) {
@@ -204,14 +230,26 @@ export class ExpenseAgent {
           });
         }
       }
-      step(`${line.n}. ${line.vendor}: ${describe(line)}`, line.status === "found_gmail" || line.status === "found_portal" ? "info" : "warn");
+      if (line.status === "not_found" && this.d.photos && this.x.photos.enabled && this.photoVendor(line)) {
+        if (!line.date) line.note = `${line.note} No charge date, so your photos were not searched.`.trim();
+        else await this.findInPhotos(run, line, "narrow").catch((err) => (line.note = `${line.note} Photos: ${msg(err)}`.trim()));
+      }
+      step(`${line.n}. ${line.vendor}: ${describe(line)}`, line.status.startsWith("found_") ? "info" : "warn");
+    }
+    const askWide = run.lines.filter((l) => l.photoSearch === "narrow" && l.status === "not_found").length;
+    if (askWide) {
+      step(
+        `${askWide} receipt${askWide === 1 ? " is" : "s are"} not in your photos from ${this.x.photos.daysBefore} day before to ${this.x.photos.daysAfter} days after the charge. To also search photos up to ${this.x.photos.wideDaysAfter} days after, allow it on the dashboard or run: npm run expenses -- photos-wide`,
+        "warn",
+      );
     }
 
-    const previous = this.d.runs.previousFor(message.id, run.id);
     if (previous) {
-      const removed = removeStale(previous.lines.flatMap((l) => l.files), run.lines.flatMap((l) => l.files));
+      const removed = removeStale([...previous.lines.flatMap((l) => l.files), ...(previous.extras ?? [])], [...run.lines.flatMap((l) => l.files), ...(run.extras ?? [])]);
       if (removed.length) step(`Removed ${removed.length} file${removed.length === 1 ? "" : "s"} an earlier run saved that no longer match.`);
     }
+    run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
+    if (run.folders.length) step(`Receipts filed in: ${run.folders.map((f) => path.relative(this.x.receiptsDir, f) || f).join(", ")}.`);
     await this.writeDraft(run, previous, step);
 
     const good = attachedLines(run);
@@ -232,6 +270,20 @@ export class ExpenseAgent {
     } catch {
       return "";
     }
+  }
+
+  /**
+   * Whether a receipt can be a photo: not for the known online services (subscriptions, Amazon),
+   * whose receipts are emails or downloads, so your photos are never shown to Claude for those.
+   */
+  private photoVendor(line: ExpenseLine): boolean {
+    return !this.vendors.some((v) => v.id === line.vendorId);
+  }
+
+  /** The month folder of a receipt: the month of its charge, or the month her email asks about. */
+  private folderFor(run: ExpenseRun, line: ExpenseLine): string {
+    const month = /^\d{4}-\d{2}-\d{2}$/.test(line.date) ? line.date.slice(0, 7) : run.period;
+    return monthFolder(this.x.receiptsDir, month, this.x.monthFolder);
   }
 
   private vendorFor(e: Expense): VendorProfile {
@@ -293,8 +345,8 @@ export class ExpenseAgent {
     const vendor = this.vendors.find((v) => v.id === line.vendorId) ?? adHocVendor(line.vendor);
     const window = searchWindow(line, run.period, this.x.searchWindowDays, this.d.cfg.tz);
     const ids: string[] = [];
-    for (const q of receiptQueries(vendor, window, this.x.accountant.emails)) {
-      const r = await this.d.mailbox.listIds(q, 1);
+    for (const q of receiptQueries(vendor, window, this.x.accountant.emails, this.d.cfg.owner.emails)) {
+      const r = await this.d.mailbox.listIds(q, 1, true);
       for (const id of r.ids.slice(0, MAX_IDS_PER_QUERY)) if (!ids.includes(id)) ids.push(id);
     }
     const candidates: Candidate[] = [];
@@ -323,7 +375,7 @@ export class ExpenseAgent {
     const m = best.find((c) => c.message.id === choice.candidateId)!.message;
     const files = [];
     const notes: string[] = [];
-    const folder = monthFolder(this.x.receiptsDir, run.period, this.x.monthFolder);
+    const folder = this.folderFor(run, line);
     for (const name of choice.attachments) {
       const ref = m.attachments.find((a) => a.filename === name);
       if (!ref) continue;
@@ -364,7 +416,7 @@ export class ExpenseAgent {
     const name = PORTALS[portal].name;
     if (r.status === "login_required") {
       line.status = "login_required";
-      line.note = `${name} needs you to sign in again. On the Mac mini run: npm run expenses -- login ${portal}`;
+      line.note = `${name} needs you to sign in again. ${r.note} On this Mac run: npm run expenses -- login ${portal}`.replace(/\s+/g, " ");
       return;
     }
     if (r.status !== "found" || !r.files.length) {
@@ -372,7 +424,7 @@ export class ExpenseAgent {
       line.note = `${line.note} ${name}: ${r.note || "not found"}`.trim();
       return;
     }
-    const folder = monthFolder(this.x.receiptsDir, run.period, this.x.monthFolder);
+    const folder = this.folderFor(run, line);
     line.files = r.files.map((f, i) => {
       const data = fs.readFileSync(f.path);
       const ext = isPdf(data) ? ".pdf" : `.${isImage(data) ?? "bin"}`;
@@ -384,6 +436,165 @@ export class ExpenseAgent {
     line.status = review ? "needs_review" : "found_portal";
     line.include = !review;
     line.note = review || r.note;
+  }
+
+  /**
+   * Looks for a photo of the receipt in the Photos library. "narrow" is the automatic first search
+   * (around the charge date); "wide" reaches further after it and runs only when you allow it.
+   * Each photo is shown to Claude at most once per run, shrunk, and only receipts are kept.
+   */
+  private async findInPhotos(run: ExpenseRun, line: ExpenseLine, mode: "narrow" | "wide"): Promise<void> {
+    const p = this.x.photos;
+    const w = photoWindow(line.date, p.daysBefore, mode === "narrow" ? p.daysAfter : p.wideDaysAfter, this.d.cfg.tz);
+    const checked = new Set(run.photosChecked ?? []);
+    const inWindow = await this.d.photos!.list(w.from, w.to);
+    let refs = inWindow.filter((r) => !checked.has(r.id));
+    // Receipts already read in this run (for another expense) that were taken in this window.
+    const ids = new Set(inWindow.map((r) => r.id));
+    const known: PhotoReceipt[] = (run.photoReadings ?? [])
+      .filter((r) => ids.has(r.id))
+      .map((r) => ({ ref: { id: r.id, filename: r.filename, date: new Date(r.date) }, path: "", merchant: r.merchant, date: r.receiptDate, total: r.total, currency: r.currency }));
+    const span = `${localDay(w.from, this.d.cfg.tz)} to ${localDay(w.to, this.d.cfg.tz)}`;
+    let capped = "";
+    if (refs.length > p.maxPerSearch) {
+      // The photos nearest the charge date come first.
+      const target = w.from.getTime() + p.daysBefore * 86_400_000;
+      refs = [...refs].sort((a, b) => Math.abs(a.date.getTime() - target) - Math.abs(b.date.getTime() - target)).slice(0, p.maxPerSearch);
+      capped = ` Only the ${p.maxPerSearch} photos nearest the date were checked.`;
+    }
+    const used = new Set(run.lines.flatMap((l) => (l.source?.kind === "photo" && l.source.id ? [l.source.id] : [])));
+    let receipts: PhotoReceipt[] = [];
+    if (refs.length) {
+      const exported = await this.d.photos!.export(refs, path.join(this.d.stagingRoot, run.id, "photos", `${line.n}-${mode}`), p.maxPixels);
+      run.photosChecked = [...checked, ...refs.map((r) => r.id)];
+      receipts = await this.d.brain.readPhotos(exported);
+      run.photoReadings = [
+        ...(run.photoReadings ?? []),
+        ...receipts.map((r) => ({ id: r.ref.id, filename: r.ref.filename, date: r.ref.date.toISOString(), merchant: r.merchant, receiptDate: r.date, total: r.total, currency: r.currency })),
+      ];
+    }
+    const match = matchPhoto(line, [...receipts, ...known], used);
+    if (!match) {
+      line.photoSearch = mode;
+      line.note = `${line.note} Not in your photos from ${span}.${capped}${mode === "narrow" ? " A wider search needs your OK." : ""}`.trim();
+      return;
+    }
+    const r = match.receipt;
+    if (!r.path) {
+      // Read earlier for another expense: export just this photo again; Claude does not see it twice.
+      const [again] = await this.d.photos!.export([r.ref], path.join(this.d.stagingRoot, run.id, "photos", `${line.n}-${mode}-again`), p.maxPixels);
+      if (!again) throw new Error(`Could not export ${r.ref.filename} from Photos`);
+      r.path = again.path;
+    }
+    line.files = [saveReceipt(this.folderFor(run, line), receiptFileName(line, run.period, ".jpg", r.ref.filename || "photo", 0), fs.readFileSync(r.path))];
+    line.receipt = { amount: r.total, currency: r.currency, date: r.date, invoiceNumber: "" };
+    line.source = { kind: "photo", id: r.ref.id, filename: r.ref.filename, date: r.ref.date.toISOString() };
+    line.status = match.sure ? "found_photo" : "needs_review";
+    line.include = match.sure;
+    line.note = match.reason;
+    line.photoSearch = mode;
+  }
+
+  /**
+   * Files you add yourself to an expense (a receipt from your Downloads, a scan): saved in its month
+   * folder, put into the draft, and kept by later runs for the same email.
+   */
+  async addFiles(run: ExpenseRun, n: number, files: string[]): Promise<ExpenseRun> {
+    const line = run.lines.find((l) => l.n === n);
+    if (!line) throw new Error(`No line ${n} in this run. See the numbers with: npm run expenses -- lines`);
+    if (!files.length) throw new Error("Name at least one file to add");
+    this.attachFiles(run, line, files);
+    return this.redraft(run);
+  }
+
+  /**
+   * Your files without numbers: Claude reads seller, date and total on each, and each file goes to
+   * the missing expense with the same total. What fits nothing, or fits two equally, is reported.
+   */
+  async addFilesAuto(run: ExpenseRun, files: string[]): Promise<{ run: ExpenseRun; added: { n: number; vendor: string; files: string[] }[]; skipped: { file: string; why: string }[] }> {
+    const skipped: { file: string; why: string }[] = [];
+    const readable = files.filter((f) => (readableFile(f) ? true : (skipped.push({ file: path.basename(f), why: "not a PDF or a picture" }), false)));
+    const docs = readable.length ? await this.d.brain.readDocuments(readable) : [];
+    const { assigned, unassigned } = assignDocuments(run.lines, docs);
+    for (const u of unassigned) skipped.push({ file: u.doc.name, why: u.why });
+    const added: { n: number; vendor: string; files: string[] }[] = [];
+    for (const [n, list] of assigned) {
+      const line = run.lines.find((l) => l.n === n)!;
+      this.attachFiles(run, line, list.map((d) => d.path));
+      added.push({ n, vendor: line.vendor, files: list.map((d) => d.name) });
+    }
+    if (added.length) await this.redraft(run);
+    else this.save(run);
+    return { run, added, skipped };
+  }
+
+  /**
+   * Files you send along for context, not tied to an expense on her list (an order's second invoice,
+   * a credit note): saved in the month folder of her email, attached and listed in the draft, and
+   * kept by later runs for the same email.
+   */
+  async addExtras(run: ExpenseRun, files: string[]): Promise<ExpenseRun> {
+    if (!run.request) throw new Error("This run found no email to answer");
+    if (!files.length) throw new Error("Name at least one file to attach");
+    const folder = monthFolder(this.x.receiptsDir, run.period, this.x.monthFolder);
+    const saved = files.map((file) => {
+      const f = readableFile(file);
+      if (!f) throw new Error(`${path.basename(file)} is not a PDF or a picture, or does not exist`);
+      return saveReceipt(folder, safeName(`00 Dodatno - ${path.basename(file)}`), f.data);
+    });
+    run.extras = [...(run.extras ?? []).filter((e) => !saved.some((s) => s.path === e.path)), ...saved];
+    run.steps.push({ at: this.now().toISOString(), level: "info", text: `Attached for context: ${saved.map((s) => s.filename).join(", ")}.` });
+    return this.redraft(run);
+  }
+
+  private attachFiles(run: ExpenseRun, line: ExpenseLine, files: string[]): void {
+    const saved = files.map((file, i) => {
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`No such file: ${file}`);
+      const data = fs.readFileSync(file);
+      const kind = isPdf(data) ? "pdf" : isImage(data);
+      if (!kind) throw new Error(`${path.basename(file)} is not a PDF or a picture`);
+      return { data, name: path.basename(file), ext: `.${kind}`, i };
+    });
+    const folder = this.folderFor(run, line);
+    line.files = saved.map((f) => saveReceipt(folder, receiptFileName(line, run.period, f.ext, f.name, f.i), f.data));
+    line.source = { kind: "manual", files: saved.map((f) => f.name) };
+    line.status = "found_manual";
+    line.include = true;
+    line.note = `Added by you: ${saved.map((f) => f.name).join(", ")}.`;
+    run.steps.push({ at: this.now().toISOString(), level: "info", text: `${line.n}. ${line.vendor}: ${line.note}` });
+    run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
+  }
+
+  /**
+   * The wider photo search you allowed: for each receipt the first search did not find, photos up
+   * to wideDaysAfter days after the charge. A found receipt goes straight into the saved draft.
+   */
+  async widePhotoSearch(run: ExpenseRun): Promise<ExpenseRun> {
+    if (!this.d.photos || !this.x.photos.enabled) throw new Error("The photo search is off: set expenses.photos.enabled to true in config.json");
+    const step = (text: string, level: RunStep["level"] = "info") => {
+      run.steps.push({ at: this.now().toISOString(), level, text });
+      this.save(run);
+    };
+    const lines = run.lines.filter((l) => l.photoSearch === "narrow" && l.status === "not_found" && l.date && this.photoVendor(l));
+    if (!lines.length) throw new Error("No receipt in this run is waiting for a wider photo search");
+    step(`You allowed a photo search up to ${this.x.photos.wideDaysAfter} days after the charge for ${lines.length} receipt${lines.length === 1 ? "" : "s"}.`);
+    try {
+      for (const line of lines) {
+        await this.findInPhotos(run, line, "wide").catch((err) => (line.note = `${line.note} Photos: ${msg(err)}`.trim()));
+        step(`${line.n}. ${line.vendor}: ${describe(line)}`, line.status.startsWith("found_") ? "info" : "warn");
+      }
+      if (lines.some((l) => l.files.length)) {
+        run.folders = [...new Set(run.lines.flatMap((l) => l.files.map((f) => path.dirname(f.path))))].sort();
+        await this.writeDraft(run, null, step);
+        const attached = attachedLines(run).length;
+        run.summary = `${monthName(run.period)}: ${attached} of ${run.lines.length} receipts attached${run.draft ? `; the reply to ${this.x.accountant.name} is saved as a Gmail draft.` : "; no draft saved."}`;
+        run.status = attached === run.lines.length ? "completed" : "completed_with_gaps";
+      }
+    } finally {
+      fs.rmSync(path.join(this.d.stagingRoot, run.id), { recursive: true, force: true });
+      this.save(run);
+    }
+    return run;
   }
 
   /**
@@ -417,6 +628,21 @@ export class ExpenseAgent {
       }
       if (any) attachedLines.push(line);
     }
+    const extrasAttached: string[] = [];
+    for (const f of run.extras ?? []) {
+      if (!fs.existsSync(f.path)) {
+        leftOut.push(f.filename);
+        continue;
+      }
+      const content = fs.readFileSync(f.path);
+      if (bytes + content.length > maxBytes) {
+        leftOut.push(f.filename);
+        continue;
+      }
+      bytes += content.length;
+      attachments.push({ filename: f.filename, mimeType: mimeTypeFor(f.filename), content });
+      extrasAttached.push(f.filename);
+    }
     const existing = run.draft?.id || previous?.draft?.id || "";
     const draftThere = existing ? await this.d.mailbox.draftExists(existing) : false;
     if (!attachments.length && !draftThere) {
@@ -432,6 +658,7 @@ export class ExpenseAgent {
       attached: attachedLines,
       missing: run.lines.filter((l) => !attachedLines.includes(l)),
       signOff: this.d.cfg.signOffs.hr,
+      extras: extrasAttached,
     });
     const raw = buildMime({
       from: { name: this.d.cfg.owner.name, email: this.account },
@@ -495,6 +722,10 @@ function describe(line: ExpenseLine): string {
   switch (line.status) {
     case "found_gmail":
       return `receipt found in Gmail (${line.files.length} file${line.files.length === 1 ? "" : "s"}).`;
+    case "found_manual":
+      return line.note;
+    case "found_photo":
+      return `receipt photo found in Photos (${line.source?.kind === "photo" ? line.source.filename : "photo"}).`;
     case "found_portal":
       return `receipt downloaded from ${line.source?.kind === "portal" ? PORTALS[line.source.portal].name : "the portal"}.`;
     case "needs_review":
@@ -504,6 +735,15 @@ function describe(line: ExpenseLine): string {
     default:
       return `not found. ${line.note}`.trim();
   }
+}
+
+/** The same expense in two runs of the same email: same vendor wording, date and amount. */
+function lineKey(l: Pick<ExpenseLine, "vendor" | "date" | "amount" | "currency">): string {
+  return `${l.vendor.toLowerCase()}|${l.date}|${l.amount ?? ""}|${l.currency}`;
+}
+
+function localDay(d: Date, tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short" }).format(d);
 }
 
 const MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

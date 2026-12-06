@@ -40,15 +40,25 @@ function quote(term: string): string {
  * together with a receipt word. Ivana's own mail and replies to her are left out, so last month's
  * reply with its attachments is never taken for a receipt.
  */
-export function receiptQueries(vendor: VendorProfile, window: SearchWindow, accountantEmails: string[]): string[] {
+export function receiptQueries(vendor: VendorProfile, window: SearchWindow, accountantEmails: string[], ownerEmails: string[] = []): string[] {
   const after = Math.floor(window.from.getTime() / 1000);
   const before = Math.ceil(window.to.getTime() / 1000);
-  const base = [`after:${after}`, `before:${before}`, "-in:drafts", "-in:chats", ...accountantEmails.flatMap((e) => [`-from:${e}`, `-to:${e}`])].join(" ");
+  const exclude = ["-in:spam", "-in:drafts", "-in:chats", ...accountantEmails.flatMap((e) => [`-from:${e}`, `-to:${e}`])].join(" ");
+  const base = `after:${after} before:${before} ${exclude}`;
   const queries: string[] = [];
   const senders = vendor.senders.map((s) => `from:${s.replace(/^@/, "")}`);
   if (senders.length) queries.push(`${base} {${senders.join(" ")}}`);
   const names = vendor.keywords.map(quote);
   if (names.length) queries.push(`${base} {${names.join(" ")}} {${RECEIPT_WORDS.map(quote).join(" ")}}`);
+  // A receipt that arrived or was re-sent after the window (Uber "resend receipt"): judged by the
+  // date printed in it, so a later month's receipt is not taken for this charge.
+  if (names.length) queries.push(`after:${before} ${exclude} {${names.join(" ")}} {${RECEIPT_WORDS.map(quote).join(" ")}}`);
+  // A receipt you forwarded to yourself later (from another mailbox, or found afterwards): sent by
+  // you, any time after the window opened, with a forward subject and the vendor's name.
+  if (names.length && ownerEmails.length) {
+    const forwards = [`after:${after}`, "-in:spam", "-in:drafts", "-in:chats", ...accountantEmails.map((e) => `-to:${e}`)].join(" ");
+    queries.push(`${forwards} {${ownerEmails.map((e) => `from:${e}`).join(" ")}} {subject:fwd subject:fw subject:wg subject:tr} {${names.join(" ")}}`);
+  }
   return queries;
 }
 

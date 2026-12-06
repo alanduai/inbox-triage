@@ -131,7 +131,7 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
 (function () {
   var S = { state: null, run: null, sel: null, timer: null, watching: null };
   var STATUS = {
-    pending: ["Looking…", "muted"], found_gmail: ["Found in Gmail", "ok"], found_portal: ["Downloaded", "ok"], needs_review: ["Check this", "warn"],
+    pending: ["Looking…", "muted"], found_gmail: ["Found in Gmail", "ok"], found_portal: ["Downloaded", "ok"], found_photo: ["Found in Photos", "ok"], found_manual: ["Added by you", "ok"], needs_review: ["Check this", "warn"],
     not_found: ["Missing", "bad"], login_required: ["Sign in needed", "bad"], error: ["Error", "bad"]
   };
   var RUN = { running: ["Running", "warn"], completed: ["Complete", "ok"], completed_with_gaps: ["Gaps", "warn"], no_request: ["No email found", "muted"], failed: ["Failed", "bad"] };
@@ -158,7 +158,7 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
     ((run.draft && run.draft.attached) || []).forEach(function (f) { attached[f] = true; });
     run.lines.forEach(function (l) {
       var inDraft = l.files.some(function (f) { return attached[f.filename]; });
-      if (inDraft) att++; else if (l.status === "needs_review" || ((l.status === "found_gmail" || l.status === "found_portal") && !l.include)) rev++; else miss++;
+      if (inDraft) att++; else if (l.status === "needs_review" || (l.status.indexOf("found_") === 0 && !l.include)) rev++; else miss++;
     });
     return { att: att, rev: rev, miss: miss, total: run.lines.length, attached: attached };
   }
@@ -242,7 +242,8 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
       fact("Request", '"' + r.request.subject + '" from ' + (r.request.fromName ? r.request.fromName + " · " : "") + r.request.fromEmail + ", " + when(r.request.receivedAt));
       if (r.request.otherRequests) fact("She also asks", r.request.otherRequests);
     }
-    if (r.folder) fact("Folder", r.folder, "path");
+    if (r.folders && r.folders.length) fact(r.folders.length === 1 ? "Folder" : "Folders", r.folders.join("\n"), "path");
+    else if (r.folder) fact("Folder", r.folder, "path");
     if (r.draft) fact("Draft", r.draft.attached.length + " attachment" + (r.draft.attached.length === 1 ? "" : "s") + ", " + (r.draft.bytes / 1e6).toFixed(1) + " MB, saved " + when(r.draft.updatedAt));
     var al = $("r-alerts"); al.replaceChildren();
     if (r.request && r.request.alreadyAnswered) al.appendChild(el("p", "alert", "You already replied to this email. Check that this draft is still needed before sending it."));
@@ -262,6 +263,17 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
       act.appendChild(up);
     }
 
+    var wide = r.lines.filter(function (l) { return l.photoSearch === "narrow" && l.status === "not_found"; });
+    if (wide.length && r.status !== "running") {
+      var wb = el("button", "btn", "Search 2 weeks of photos (" + wide.length + ")"); wb.type = "button";
+      wb.addEventListener("click", function () {
+        if (!window.confirm("Search your photos up to two weeks after each charge for the " + wide.length + " missing receipt" + (wide.length === 1 ? "" : "s") + "?\n\nPhotos from those days are shown to Claude, shrunk, once each; only receipts are kept. A receipt found goes into the draft.")) return;
+        wb.disabled = true; toast("Searching your photos…");
+        api("POST", "/api/expenses/runs/" + r.id + "/photos-wide").then(function () { toast("Photo search done."); loadState(); }).catch(function (e) { wb.disabled = false; toast(e.message); });
+      });
+      act.appendChild(wb);
+    }
+
     var tb = $("lines"); tb.replaceChildren();
     if (!r.lines.length) { var tr0 = el("tr"); var td0 = el("td", "muted", r.status === "running" ? "Reading her email…" : "No expenses."); td0.colSpan = 7; tr0.appendChild(td0); tb.appendChild(tr0); }
     r.lines.forEach(function (l) {
@@ -274,6 +286,7 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
       var src = el("td");
       if (l.source && l.source.kind === "gmail") { src.appendChild(el("div", "", l.source.subject)); src.appendChild(el("div", "sub", l.source.from + " · " + when(l.source.date))); }
       else if (l.source && l.source.kind === "portal") src.appendChild(el("div", "", PORTAL[l.source.portal] || l.source.portal));
+      else if (l.source && l.source.kind === "photo") { src.appendChild(el("div", "", "Photo " + l.source.filename)); src.appendChild(el("div", "sub", when(l.source.date))); }
       if (l.files.length) { var ul = el("ul", "files"); l.files.forEach(function (f) { ul.appendChild(el("li", "", f.filename)); }); src.appendChild(ul); }
       if (!l.source && !l.files.length) src.appendChild(el("span", "muted", "—"));
       tr.appendChild(src);
@@ -296,7 +309,7 @@ tr.hist { cursor: pointer; } tr.hist:hover td { background: var(--bg); } tr.hist
 
   $("run").addEventListener("click", function () {
     var who = S.state ? S.state.accountant : "the accountant";
-    if (!window.confirm("Run the expenses reconciliation now?\n\nIt reads Gmail, may open Amazon.de, Claude and OpenAI in the Mac mini's browser, saves receipts to the month folder and saves a reply to " + who + " as a Gmail draft. Nothing is sent.")) return;
+    if (!window.confirm("Run the expenses reconciliation now?\n\nIt reads Gmail, may open Amazon.de, Claude and OpenAI in this Mac's browser, saves receipts to the month folders and saves a reply to " + who + " as a Gmail draft. Nothing is sent.")) return;
     if (window.Notification && Notification.permission === "default") { try { Notification.requestPermission(); } catch (e) { /* ignore */ } }
     $("run").disabled = true;
     api("POST", "/api/expenses/run").then(function (x) { S.sel = x.runId; toast("Started."); loadState(); }).catch(function (e) { $("run").disabled = false; toast(e.message); });
